@@ -27,7 +27,7 @@ const map = L.map('map', { zoomControl: false, worldCopyJump: true, minZoom: 2, 
 const OSM_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
 const rasterFallback = () => L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: OSM_ATTR }).addTo(map);
 try {
-  if (!L.maplibreGL || !window.maplibregl || !maplibregl.supported || (maplibregl.supported && !maplibregl.supported())) throw 0;
+  { const cv = document.createElement('canvas'); if (!L.maplibreGL || !window.maplibregl || !(cv.getContext('webgl2') || cv.getContext('webgl'))) throw 0; }
   const gl = L.maplibreGL({ style: 'https://tiles.openfreemap.org/styles/' + (dark ? 'dark' : 'liberty'), attribution: '<a href="https://openfreemap.org">OpenFreeMap</a> ' + OSM_ATTR }).addTo(map);
   const m = gl.getMaplibreMap();
   m.on('styledata', () => { try { m.getStyle().layers.forEach(l => { if (l.type === 'symbol' && l.layout && l.layout['text-field']) m.setLayoutProperty(l.id, 'text-field', ['coalesce', ['get', 'name:fr'], ['get', 'name:latin'], ['get', 'name']]); }); } catch (e) {} });
@@ -111,49 +111,85 @@ $('#close').onclick = closeSheet;
 }
 
 /* ---------- Overpass (données OpenStreetMap en direct) ---------- */
-const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+// Les serveurs publics sont souvent saturés : on les interroge tous en même temps et on garde la première réponse valide.
+const OVERPASS = ['https://maps.mail.ru/osm/tools/overpass/api/interpreter', 'https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+const inflight = {};
 async function overpass(q) {
   const ck = 'op:' + q;
   try { const c = JSON.parse(localStorage.getItem(ck)); if (c && Date.now() - c.t < 7 * 864e5) return c.d; } catch (e) {}
-  let err;
-  for (const url of OVERPASS) {
-    try {
-      const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 30000);
-      const r = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctl.signal });
-      clearTimeout(tm);
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      const j = await r.json();
-      const d = j.elements.map(e => ({ id: e.type[0] + e.id, lat: e.lat ?? e.center?.lat, lon: e.lon ?? e.center?.lon, t: e.tags || {} })).filter(e => e.lat != null);
-      try { localStorage.setItem(ck, JSON.stringify({ t: Date.now(), d })); } catch (e) { pruneCache(); }
-      return d;
-    } catch (e) { err = e; }
-  }
-  throw err;
+  if (inflight[q]) return inflight[q];
+  const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 45000);
+  const one = async (url, i) => {
+    if (i > 1) await new Promise(r => setTimeout(r, 1500)); // serveurs de secours un peu après
+    const r = await fetch(url + '?data=' + encodeURIComponent(q), { signal: ctl.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = JSON.parse(await r.text());
+    if (!j.elements) throw new Error('vide');
+    return j;
+  };
+  inflight[q] = Promise.any(OVERPASS.map(one)).then(j => {
+    ctl.abort(); clearTimeout(tm);
+    const d = j.elements.map(e => ({ id: e.type[0] + e.id, lat: e.lat ?? e.center?.lat, lon: e.lon ?? e.center?.lon, t: e.tags || {} })).filter(e => e.lat != null);
+    try { localStorage.setItem(ck, JSON.stringify({ t: Date.now(), d })); } catch (e) { pruneCache(); }
+    return d;
+  }).finally(() => { clearTimeout(tm); delete inflight[q]; });
+  return inflight[q];
 }
 function pruneCache() { try { Object.keys(localStorage).filter(k => k.startsWith('op:')).forEach(k => localStorage.removeItem(k)); } catch (e) {} }
 
+/* ---------- photos Wikipédia ---------- */
+const IMG = {};
+try { Object.assign(IMG, JSON.parse(localStorage.getItem('img-v1')) || {}); } catch (e) {}
+async function wikiImages(keys, size = 480) { // keys : ["fr:Tour Eiffel", ...]
+  const todo = [...new Set(keys.filter(k => k && !(k in IMG)))]; let got = 0;
+  const byLang = {};
+  todo.forEach(k => { const i = k.indexOf(':'); if (i < 1) return; (byLang[k.slice(0, i)] ||= []).push(k.slice(i + 1)); });
+  await Promise.all(Object.entries(byLang).flatMap(([lg, titles]) => {
+    const parts = []; for (let i = 0; i < titles.length; i += 40) parts.push(titles.slice(i, i + 40));
+    return parts.map(async part => {
+      try {
+        const j = await fetch(`https://${encodeURIComponent(lg)}.wikipedia.org/w/api.php?action=query&format=json&origin=*&redirects=1&prop=pageimages&piprop=thumbnail&pithumbsize=${size}&titles=` + encodeURIComponent(part.join('|'))).then(r => r.json());
+        const map = {}; (j.query?.normalized || []).concat(j.query?.redirects || []).forEach(n => { map[n.to] = (map[n.to] || []).concat(n.from, ...(map[n.from] || [])); });
+        Object.values(j.query?.pages || {}).forEach(p => { const url = p.thumbnail?.source || ''; if (url) got++; [p.title, ...(map[p.title] || [])].forEach(t => { IMG[lg + ':' + t] = url; }); });
+        part.forEach(t => { if (!((lg + ':' + t) in IMG)) IMG[lg + ':' + t] = ''; });
+      } catch (e) {}
+    });
+  }));
+  try { localStorage.setItem('img-v1', JSON.stringify(IMG)); } catch (e) {}
+  return got;
+}
+const imgOf = k => (k && IMG[k] && /^https:\/\/upload\.wikimedia\.org\/|^https:\/\/thumb\.wikimedia\.org\//.test(IMG[k])) ? IMG[k] : '';
+const flag = iso => iso && /^[A-Z]{2}$/.test(iso) ? String.fromCodePoint(...[...iso].map(c => 127397 + c.charCodeAt(0))) + ' ' : '';
+
 const pname = t => t['name:fr'] || t.name;
-const TYPES = { attraction: 'Attraction', museum: 'Musée', viewpoint: 'Point de vue', gallery: 'Galerie', zoo: 'Zoo', theme_park: 'Parc', monument: 'Monument', castle: 'Château', memorial: 'Mémorial', ruins: 'Ruines', archaeological_site: 'Site archéologique', palace: 'Palais', fort: 'Fort', city_gate: 'Porte', church: 'Église', monastery: 'Monastère', cathedral: 'Cathédrale', place_of_worship: 'Lieu de culte' };
-function monType(t) { return TYPES[t.historic] || TYPES[t.tourism] || TYPES[t.building] || TYPES[t.amenity] || 'Lieu'; }
-function monScore(t) { let s = 0; if (t.wikipedia) s += 2; if (t.tourism === 'attraction') s += 2; if (t.tourism === 'museum') s += 1.5; if (t.heritage) s += 2; if (/castle|palace|cathedral|archaeological/.test(t.historic + t.building)) s += 1; if (t.tourism === 'viewpoint') s += .5; if (t['name:fr']) s += .5; return s; }
+const TYPES = { attraction: 'Attraction', museum: 'Musée', viewpoint: 'Point de vue', gallery: 'Galerie', zoo: 'Zoo', theme_park: 'Parc', monument: 'Monument', castle: 'Château', memorial: 'Mémorial', ruins: 'Ruines', archaeological_site: 'Site archéologique', palace: 'Palais', fort: 'Fort', city_gate: 'Porte', church: 'Église', monastery: 'Monastère', cathedral: 'Cathédrale', place_of_worship: 'Lieu de culte', park: 'Parc', garden: 'Jardin', tower: 'Tour', lighthouse: 'Phare', bridge: 'Pont', beach: 'Plage', peak: 'Sommet', cave_entrance: 'Grotte', aquarium: 'Aquarium', manor: 'Manoir', building: 'Édifice' };
+function monType(t) { return TYPES[t.historic] || TYPES[t.tourism] || TYPES[t.building] || TYPES[t.amenity] || TYPES[t.leisure] || TYPES[t.man_made] || TYPES[t.natural] || (t.bridge ? 'Pont' : 'Lieu'); }
+function monScore(t) { let s = 0; if (t.wikipedia) s += 2; if (t.wikidata) s += 1; if (t.tourism === 'attraction') s += 2; if (t.tourism === 'museum') s += 1.5; if (t.heritage) s += 2; if (/castle|palace|cathedral|archaeological/.test(t.historic + t.building)) s += 1; if (t.tourism === 'viewpoint') s += .5; if (t['name:fr']) s += .5; return s; }
 async function fetchMonuments(lat, lon, r) {
   const a = `(around:${r},${lat},${lon})`;
-  const q = `[out:json][timeout:25];(nwr["tourism"~"^(attraction|museum|viewpoint|gallery|zoo|theme_park)$"]["name"]["wikidata"]${a};nwr["historic"~"^(monument|castle|memorial|ruins|archaeological_site|palace|fort|city_gate|church|monastery)$"]["name"]["wikidata"]${a};nwr["amenity"="place_of_worship"]["wikipedia"]["building"~"cathedral|mosque|temple|basilica|church"]${a};);out center tags 250;`;
+  const q = `[out:json][timeout:30];(nwr["tourism"~"^(attraction|museum|viewpoint|gallery|zoo|theme_park|aquarium)$"]["name"]${a};nwr["historic"~"^(monument|castle|memorial|ruins|archaeological_site|palace|fort|city_gate|church|monastery|manor|tower|building)$"]["name"]["wikidata"]${a};nwr["amenity"="place_of_worship"]["name"]["wikidata"]${a};nwr["leisure"~"^(park|garden)$"]["name"]["wikidata"]${a};nwr["man_made"~"^(tower|lighthouse|bridge)$"]["name"]["wikidata"]${a};way["bridge"]["name"]["wikidata"]${a};nwr["natural"~"^(beach|peak|cave_entrance)$"]["name"]["wikidata"]${a};);out center tags 600;`;
   const d = await overpass(q);
   const seen = new Set();
-  return d.map(e => ({ id: e.id, name: pname(e.t), type: monType(e.t), lat: e.lat, lon: e.lon, score: monScore(e.t), wiki: e.t.wikipedia, web: e.t.website }))
-    .sort((x, y) => y.score - x.score).filter(m => { const k = norm(m.name); if (seen.has(k)) return false; seen.add(k); return true; });
+  return d.map(e => ({ id: e.id, name: pname(e.t), type: monType(e.t), lat: e.lat, lon: e.lon, score: monScore(e.t), wiki: e.t.wikipedia, web: e.t.website, hours: e.t.opening_hours }))
+    .sort((x, y) => y.score - x.score).filter(m => { const k = norm(m.name); if (!k || seen.has(k)) return false; seen.add(k); return true; });
 }
 const CUIS = { italian:'Italien',pizza:'Pizza',french:'Français',burger:'Burgers',japanese:'Japonais',sushi:'Sushi',ramen:'Ramen',chinese:'Chinois',indian:'Indien',mexican:'Mexicain',thai:'Thaï',vietnamese:'Vietnamien',kebab:'Kebab',lebanese:'Libanais',greek:'Grec',spanish:'Espagnol',tapas:'Tapas',korean:'Coréen',american:'Américain',seafood:'Fruits de mer',fish:'Poisson',vegetarian:'Végétarien',vegan:'Vegan',coffee_shop:'Café',sandwich:'Sandwichs',regional:'Cuisine locale',asian:'Asiatique',turkish:'Turc',moroccan:'Marocain',african:'Africain',portuguese:'Portugais',steak_house:'Grill',bbq:'Barbecue',chicken:'Poulet',crepe:'Crêpes',bakery:'Boulangerie',ice_cream:'Glaces',breakfast:'Petit-déjeuner',brunch:'Brunch',international:'International',mediterranean:'Méditerranéen',middle_eastern:'Moyen-Orient',german:'Allemand',british:'Britannique',peruvian:'Péruvien',brazilian:'Brésilien',argentinian:'Argentin',ethiopian:'Éthiopien',falafel:'Falafel',noodle:'Nouilles',dumpling:'Raviolis',tea:'Thé',cake:'Pâtisserie',donut:'Donuts',fine_dining:'Gastronomique',georgian:'Géorgien',russian:'Russe',polish:'Polonais',austrian:'Autrichien',czech:'Tchèque',hungarian:'Hongrois',italian_pizza:'Pizza',hawaiian:'Hawaïen',poke:'Poké',bagel:'Bagels',hot_dog:'Hot-dogs',fish_and_chips:'Fish & chips',syrian:'Syrien',persian:'Persan',israeli:'Israélien',taiwanese:'Taïwanais',indonesian:'Indonésien',malaysian:'Malaisien',filipino:'Philippin',caribbean:'Caribéen',cuban:'Cubain',tex_mex:'Tex-Mex',creole:'Créole' };
-const KIND = { restaurant: 'Restaurant', fast_food: 'Restauration rapide', cafe: 'Café' };
-function estBudget(t) { if (/fine_dining/.test(t.cuisine || '') || t.michelin || t.stars) return 3; if (t.amenity === 'fast_food' || t.amenity === 'cafe' || t.amenity === 'food_court') return 1; return 2; }
+const KIND = { restaurant: 'Restaurant', fast_food: 'Street food', cafe: 'Café', bar: 'Bar', pub: 'Pub', food_court: 'Food court', ice_cream: 'Glacier', biergarten: 'Biergarten' };
+function estBudget(t) { if (/fine_dining/.test(t.cuisine || '') || t.michelin || t.stars) return 3; if (/^(fast_food|cafe|food_court|ice_cream)$/.test(t.amenity)) return 1; return 2; }
 async function fetchRestos(lat, lon, r) {
-  const q = `[out:json][timeout:25];nwr["amenity"~"^(restaurant|fast_food|cafe)$"]["name"](around:${r},${lat},${lon});out center tags 500;`;
+  const q = `[out:json][timeout:25];nwr["amenity"~"^(restaurant|fast_food|cafe|bar|pub|food_court|ice_cream|biergarten)$"]["name"](around:${r},${lat},${lon});out center tags 2000;`;
   const d = await overpass(q);
   return d.map(e => {
     const cu = (e.t.cuisine || '').split(';').map(s => s.trim().toLowerCase()).filter(Boolean);
     return { id: e.id, name: pname(e.t), kind: e.t.amenity, cuisines: cu, est: estBudget(e.t), lat: e.lat, lon: e.lon, web: e.t.website || e.t['contact:website'], hours: e.t.opening_hours, veg: e.t['diet:vegetarian'] === 'yes' || e.t['diet:vegan'] === 'yes' };
   });
+}
+const HKIND = { hotel: 'Hôtel', hostel: 'Auberge de jeunesse', guest_house: "Chambre d'hôtes", motel: 'Motel', apartment: 'Appartement', camp_site: 'Camping', chalet: 'Chalet', alpine_hut: 'Refuge' };
+function hotelBudget(t) { const st = parseFloat(t.stars); if (/^(hostel|camp_site|alpine_hut)$/.test(t.tourism)) return 1; if (st >= 4) return 3; if (st && st <= 2) return 1; return 2; }
+async function fetchHotels(lat, lon, r) {
+  const q = `[out:json][timeout:30];nwr["tourism"~"^(hotel|hostel|guest_house|motel|apartment|camp_site|chalet|alpine_hut)$"]["name"](around:${r},${lat},${lon});out center tags 1500;`;
+  const d = await overpass(q);
+  return d.map(e => ({ id: e.id, name: pname(e.t), kind: e.t.tourism, stars: parseFloat(e.t.stars) || 0, cuisines: [], est: hotelBudget(e.t), lat: e.lat, lon: e.lon, web: e.t.website || e.t['contact:website'], wiki: e.t.wikipedia }));
 }
 const budgetOf = r => S.budget[r.id] || r.est;
 
@@ -178,127 +214,252 @@ function openCountry(p, ll) {
 function openPoint(lat, lon) {
   openCity({ id: 'pt|' + lat.toFixed(4) + ',' + lon.toFixed(4), name: 'Point choisi', country: lat.toFixed(4) + ', ' + lon.toFixed(4), lat, lon, pop: 0, point: true });
 }
+const ICO = {
+  star: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="m12 3 2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 16.6 6.6 19.5l1.2-6L3.3 9.3l6.1-.7z"/></svg>',
+  fork: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M7 3v8a2 2 0 0 0 2 2v8M11 3v6M3 3v6a4 4 0 0 0 4 4M17 21V3c2.5 1 4 3.5 4 7v3h-4"/></svg>',
+  cup: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 9h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM17 10h1.5a2.5 2.5 0 0 1 0 5H17M8 3v3M12 3v3"/></svg>',
+  burger: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 11a8 6 0 0 1 16 0zM3 14h18M5 17h14a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3"/></svg>',
+  glass: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 4h14l-7 8zM12 12v8M8 20h8"/></svg>',
+  bed: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 19V6M3 15h18v4M21 15v-3a3 3 0 0 0-3-3h-7v6"/><circle cx="7" cy="11" r="2"/></svg>',
+  tent: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 20 12 4l9 16zM12 20v-6"/></svg>',
+  plane: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 13.5 3 11l1.5-1.5 7 1L16 6c1-1 3-1.5 3.5-1s0 2.5-1 3.5l-4.5 4.5 1 7L13.5 21l-2.5-7.5L8 16v3l-1.5 1.5-1-3.5-3.5-1L3.5 14.5h3z"/></svg>',
+  train: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="5" y="3" width="14" height="14" rx="3"/><path d="M5 11h14M8 21l2-4M16 21l-2-4"/><circle cx="9" cy="14" r=".6"/><circle cx="15" cy="14" r=".6"/></svg>',
+  bus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="3" width="16" height="15" rx="3"/><path d="M4 11h16M7 21v-3M17 21v-3"/></svg>',
+  route: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M8 19h8a3.5 3.5 0 0 0 0-7H8a3.5 3.5 0 0 1 0-7h8"/></svg>',
+  car: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 17H3v-5l2-5h14l2 5v5h-2M5 12h14"/><circle cx="7.5" cy="17" r="2"/><circle cx="16.5" cy="17" r="2"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
+  wand: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20 16 8M14 4v2M20 10h-2M18.5 5.5l-1.4 1.4M10 4.5 10.5 6M19.5 14 18 13.5"/></svg>',
+  ext: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>'
+};
+const kindIcon = k => k === 'cafe' || k === 'ice_cream' ? ICO.cup : k === 'fast_food' || k === 'food_court' ? ICO.burger : /bar|pub|biergarten/.test(k) ? ICO.glass : /camp|alpine/.test(k) ? ICO.tent : HKIND[k] ? ICO.bed : ICO.fork;
+const kindCls = k => k === 'cafe' || k === 'ice_cream' ? 'k-cafe' : k === 'fast_food' || k === 'food_court' ? 'k-fast' : /bar|pub|biergarten/.test(k) ? 'k-bar' : HKIND[k] ? (k === 'hotel' ? 'k-hot' : 'k-hos') : 'k-rest';
+
+// Configuration des listes « Manger » et « Dormir »
+const LISTS = {
+  res: { fetch: fetchRestos, radii: [[300, '300 m'], [500, '500 m'], [1000, '1 km'], [1500, '1,5 km'], [2000, '2 km'], [3000, '3 km']], def: 1500, word: 'adresse',
+    types: r => r.cuisines.length ? r.cuisines : [], typeName: k => CUIS[k] || k.replace(/_/g, ' '), typeLabel: 'Cuisine', kinds: KIND,
+    budgets: [[1, '€ Petit budget'], [2, '€€ Moyen'], [3, '€€€ Chic']], sub: r => restoSub(r), wait: 'Recherche des restaurants, cafés et bars…' },
+  hot: { fetch: fetchHotels, radii: [[500, '500 m'], [1000, '1 km'], [2000, '2 km'], [3000, '3 km'], [5000, '5 km'], [10000, '10 km']], def: 3000, word: 'hébergement',
+    types: r => [r.kind], typeName: k => HKIND[k] || k, typeLabel: 'Type', kinds: HKIND,
+    budgets: [[1, '€ Économique'], [2, '€€ Confort'], [3, '€€€ Luxe']], sub: r => (HKIND[r.kind] || 'Hébergement') + (r.stars ? ' · ' + '★'.repeat(Math.min(5, Math.round(r.stars))) : ''), wait: 'Recherche des hôtels, auberges et chambres d\'hôtes…' }
+};
+function newList(k, c) { return { items: null, state: '', fetchedR: 0, fetchedRef: null, radius: LISTS[k].def, type: '', budgets: new Set(), sort: 'dist' }; }
+
 function openCity(c, tab = 'mon') {
-  sheetCtx = { kind: 'city', c, tab, mons: null, restos: null, ref: { lat: c.lat, lon: c.lon, label: 'du centre' }, radius: 1000, cuisine: '', budgets: new Set(), sort: 'dist', fetchedR: 0 };
-  map.flyTo([c.lat, c.lon], Math.max(map.getZoom(), c.point ? map.getZoom() : 12), { duration: .8 });
+  sheetCtx = { kind: 'city', c, tab, mons: null, ref: { lat: c.lat, lon: c.lon, label: 'du centre' }, L: { res: newList('res'), hot: newList('hot') }, go: null };
+  map.flyTo([c.lat, c.lon], Math.max(map.getZoom(), c.point ? map.getZoom() : 13), { duration: .8 });
   setTab('map', true);
   renderCity();
-  loadMons();
+  loadMons(); loadList('res');
+  if (!c.point) { const k = 'fr:' + c.name; wikiImages([k], 900).then(() => { if (sheetCtx?.c === c) { const h = $('#hero'); if (h && imgOf(k)) { h.style.backgroundImage = `url("${imgOf(k)}")`; h.classList.add('photo'); } } }); }
 }
+const inR = (x, l) => (l.items || []).filter(r => km(x.ref.lat, x.ref.lon, r.lat, r.lon) * 1000 <= l.radius).length;
 function renderCity() {
-  const x = sheetCtx, c = x.c, v = S.cities[c.id];
-  const head = `<div class="row">
-    ${c.point ? '' : `<button class="btn sm ${v ? 'stamp' : ''}" id="visit">${v ? '✓ Visité le ' + fmtDate(v.date) : 'J\'y suis allé'}</button>`}
-    <button class="btn sm" id="addtrip">+ Voyage</button>
-    <button class="btn sm" id="auto">Programme auto</button></div>
-    <div class="seg" role="tablist"><button data-s="mon" aria-selected="${x.tab === 'mon'}">Incontournables</button><button data-s="res" aria-selected="${x.tab === 'res'}">Restaurants</button></div>
-    <div id="pane"></div>`;
-  openSheet(c.name, c.country + (c.iso && S.cities[c.id] ? '' : ''), head, sheet.classList.contains('full') ? 'full' : 'half');
+  const x = sheetCtx, c = x.c, v = S.cities[c.id], hk = 'fr:' + c.name;
+  openSheet(flag(c.iso) + c.name, c.country || '', `
+    ${c.point ? '' : `<div class="hero${imgOf(hk) ? ' photo' : ''}" id="hero" style="${imgOf(hk) ? `background-image:url(&quot;${esc(imgOf(hk))}&quot;)` : ''}">${v ? `<span class="stampmark">Visité · ${fmtDate(v.date)}</span>` : ''}</div>`}
+    <div class="acts">
+      ${c.point ? '' : `<button class="act ${v ? 'on' : ''}" id="visit">${ICO.check}<span>${v ? 'Visité' : 'J\'y suis allé'}</span></button>`}
+      <button class="act" id="addtrip">${ICO.plus}<span>Au voyage</span></button>
+      <button class="act" id="auto">${ICO.wand}<span>Programme</span></button>
+    </div>
+    <div class="seg" role="tablist">
+      <button data-s="mon" aria-selected="${x.tab === 'mon'}">À voir<b></b></button>
+      <button data-s="res" aria-selected="${x.tab === 'res'}">Manger<b></b></button>
+      <button data-s="hot" aria-selected="${x.tab === 'hot'}">Dormir<b></b></button>
+      <button data-s="go" aria-selected="${x.tab === 'go'}">Y aller</button>
+    </div>
+    <div id="pane"></div>`, sheet.classList.contains('full') ? 'full' : 'half');
   if (!c.point) $('#visit').onclick = () => { toggleCity(c); renderCity(); };
   $('#addtrip').onclick = () => pickTrip(t => { addStop(t, c); });
   $('#auto').onclick = () => autoPlan(c);
-  $('#sb').querySelectorAll('[data-s]').forEach(b => b.onclick = () => { x.tab = b.dataset.s; renderCity(); if (x.tab === 'res' && !x.restos) loadRestos(); });
+  $('#sb').querySelectorAll('[data-s]').forEach(b => b.onclick = () => {
+    x.tab = b.dataset.s; $('#sb').querySelectorAll('[data-s]').forEach(k => k.setAttribute('aria-selected', k === b));
+    if (sheet.classList.contains('half')) sheet.classList.replace('half', 'full'); requestAnimationFrame(() => { const sg = $('#sb .seg'); if (sg) $('#sb').scrollTop = sg.offsetTop - 2; });
+    if (LISTS[x.tab] && !x.L[x.tab].items && x.L[x.tab].state !== 'loading') loadList(x.tab); else if (x.tab === 'go' && !x.go) loadGo(); else renderPane();
+  });
   renderPane();
 }
-function renderPane() { sheetCtx.tab === 'mon' ? renderMons() : renderRestos(); }
+function updateCounts() {
+  const x = sheetCtx; if (!x || x.kind !== 'city') return;
+  const b = $('#sb').querySelectorAll('[data-s] b'); if (b.length < 3) return;
+  b[0].textContent = x.mons && x.monState !== 'loading' ? x.mons.length : '';
+  b[1].textContent = x.L.res.items ? inR(x, x.L.res) : '';
+  b[2].textContent = x.L.hot.items ? inR(x, x.L.hot) : '';
+}
+function renderPane() { if (!$('#pane')) return; const t = sheetCtx.tab; t === 'mon' ? renderMons() : t === 'go' ? renderGo() : renderList(t); updateCounts(); }
 async function loadMons() {
   const x = sheetCtx;
   const cur = curatedNear(x.c.lat, x.c.lon);
-  const curL = cur ? cur[3].map((m, i) => ({ id: 'cur:' + cur[0] + i, name: m[0], type: m[3], lat: m[1], lon: m[2], star: true })) : [];
-  x.mons = curL; x.monState = 'loading'; renderPane();
+  const curL = cur ? cur[3].map((m, i) => ({ id: 'cur:' + cur[0] + i, name: m[0], type: m[3], lat: m[1], lon: m[2], star: true, wiki: 'fr:' + m[0] })) : [];
+  x.mons = curL; x.monState = 'loading'; if (x.tab === 'mon') renderPane();
+  if (curL.length) wikiImages(curL.map(m => m.wiki)).then(() => { if (sheetCtx === x && x.tab === 'mon') renderPane(); });
   try {
-    const d = await fetchMonuments(x.c.lat, x.c.lon, x.c.point ? 2000 : cityRadius(x.c));
+    const d = await fetchMonuments(x.c.lat, x.c.lon, x.c.point ? 2500 : cityRadius(x.c));
     if (sheetCtx !== x) return;
-    const extra = d.filter(m => !curL.some(k => km(k.lat, k.lon, m.lat, m.lon) < .15 || norm(k.name) === norm(m.name))).slice(0, 40);
+    const extra = d.filter(m => !curL.some(k => km(k.lat, k.lon, m.lat, m.lon) < .15 || norm(k.name) === norm(m.name))).slice(0, 100);
     x.mons = curL.concat(extra); x.monState = 'ok';
+    wikiImages(x.mons.slice(0, 60).map(m => m.wiki)).then(() => { if (sheetCtx === x && x.tab === 'mon') renderPane(); });
   } catch (e) { if (sheetCtx !== x) return; x.monState = 'err'; }
-  if (x.tab === 'mon') renderPane();
+  if (x.tab === 'mon') renderPane(); else updateCounts();
 }
-function placeTick(p, kind) { const on = !!S.places[p.id]; return `<button class="tick${on ? ' on' : ''}" data-v="${esc(p.id)}" aria-label="${on ? 'Visité' : 'Marquer visité'}">✓</button>`; }
+function placeTick(p) { const on = !!S.places[p.id]; return `<button class="tick${on ? ' on' : ''}" data-v="${esc(p.id)}" aria-label="${on ? 'Visité' : 'Marquer visité'}">${ICO.check}</button>`; }
+const addBtn = p => `<button class="tick" data-add="${esc(p.id)}" aria-label="Ajouter au voyage">${ICO.plus}</button>`;
 function bindItems(list, kind) {
   const pane = $('#pane');
   pane.querySelectorAll('[data-v]').forEach(b => b.onclick = ev => { ev.stopPropagation(); const p = list.find(q => q.id === b.dataset.v); togglePlace(p, kind); b.classList.toggle('on', !!S.places[p.id]); });
   pane.querySelectorAll('[data-add]').forEach(b => b.onclick = ev => { ev.stopPropagation(); const p = list.find(q => q.id === b.dataset.add); pickTrip(t => addPlaceToTrip(t, sheetCtx.c, p, kind)); });
   pane.querySelectorAll('[data-i]').forEach(li => li.onclick = () => { const p = list.find(q => q.id === li.dataset.i); focusPoi(p, kind); });
 }
+const bookingUrl = (p, city) => 'https://www.booking.com/searchresults.fr.html?ss=' + encodeURIComponent(p.name + (city ? ', ' + city : ''));
 function focusPoi(p, kind) {
   map.flyTo([p.lat, p.lon], 17, { duration: .6 });
-  const lines = [`<b>${esc(p.name)}</b>`, esc(kind === 'res' ? restoSub(p) : p.type)];
-  if (p.hours) lines.push('<small>' + esc(p.hours) + '</small>');
+  const im = imgOf(p.wiki);
   const links = [];
-  if (p.wiki) { const [lg, ...t] = p.wiki.split(':'); links.push(`<a href="https://${encodeURIComponent(lg)}.wikipedia.org/wiki/${encodeURIComponent(t.join(':'))}" target="_blank" rel="noopener">Wikipédia</a>`); }
-  if (p.web && /^https?:\/\//.test(p.web)) links.push(`<a href="${esc(p.web)}" target="_blank" rel="noopener">Site</a>`);
-  links.push(`<a href="https://maps.apple.com/?daddr=${p.lat},${p.lon}" target="_blank" rel="noopener">Itinéraire</a>`);
-  L.popup({ offset: [0, -4] }).setLatLng([p.lat, p.lon]).setContent(lines.join('<br>') + '<br>' + links.join(' · ')).openOn(map);
+  if (p.wiki) { const i = p.wiki.indexOf(':'); links.push(`<a href="https://${encodeURIComponent(p.wiki.slice(0, i))}.wikipedia.org/wiki/${encodeURIComponent(p.wiki.slice(i + 1))}" target="_blank" rel="noopener">Wikipédia</a>`); }
+  if (p.web && /^https?:\/\//.test(p.web)) links.push(`<a href="${esc(p.web)}" target="_blank" rel="noopener">Site web</a>`);
+  if (kind === 'hot') links.push(`<a href="${esc(bookingUrl(p, sheetCtx?.c?.name))}" target="_blank" rel="noopener">Prix sur Booking</a>`);
+  links.push(`<a href="https://maps.apple.com/?daddr=${p.lat},${p.lon}" target="_blank" rel="noopener">Y aller</a>`);
+  const sub = kind === 'mon' ? p.type : LISTS[kind] ? LISTS[kind].sub(p) : p.type;
+  L.popup({ offset: [0, -10], maxWidth: 260, className: 'pop' }).setLatLng([p.lat, p.lon]).setContent(
+    (im ? `<div class="popimg" style="background-image:url(&quot;${esc(im)}&quot;)"></div>` : '') +
+    `<b>${esc(p.name)}</b><br><span>${esc(sub)}</span>${p.hours ? '<br><small>' + esc(p.hours) + '</small>' : ''}<div class="poplinks">${links.join('')}</div>`).openOn(map);
   if (sheet.classList.contains('full')) sheet.classList.replace('full', 'half');
 }
-function drawPois(list, color) {
+function drawPois(list, kind) {
   poiLayer.clearLayers();
-  list.forEach(p => { const m = L.circleMarker([p.lat, p.lon], { renderer, radius: 6, weight: 2, color: '#fff', fillColor: S.places[p.id] ? '#ff5a3c' : color, fillOpacity: 1 }); m.on('click', () => { skipMapClick = true; focusPoi(p, color === '#13202b' ? 'res' : 'mon'); }); poiLayer.addLayer(m); });
-  if (sheetCtx?.ref && sheetCtx.tab === 'res') poiLayer.addLayer(L.circle([sheetCtx.ref.lat, sheetCtx.ref.lon], { renderer, radius: sheetCtx.radius, color: '#0f6e7a', weight: 1, fillOpacity: .04, interactive: false }));
+  list.forEach(p => {
+    const v = S.places[p.id];
+    const html = `<div class="mk ${kind === 'mon' ? 'k-mon' : kindCls(p.kind)}${v ? ' v' : ''}">${kind === 'mon' ? ICO.star : kindIcon(p.kind)}</div>`;
+    const m = L.marker([p.lat, p.lon], { icon: L.divIcon({ className: 'mkw', html, iconSize: [30, 30], iconAnchor: [15, 15] }) });
+    m.on('click', () => { skipMapClick = true; focusPoi(p, kind); });
+    poiLayer.addLayer(m);
+  });
+  if (sheetCtx?.ref && LISTS[kind]) poiLayer.addLayer(L.circle([sheetCtx.ref.lat, sheetCtx.ref.lon], { renderer, radius: sheetCtx.L[kind].radius, color: '#0f6e7a', weight: 1.5, dashArray: '4 6', fillOpacity: .04, interactive: false }));
 }
+const skel = (n, msg) => `<p class="note wait">${msg}</p>` + Array.from({ length: n }, () => '<div class="skel"><i></i><div><b></b><b></b></div></div>').join('');
+const errMsg = '<p class="note">Les serveurs OpenStreetMap ne répondent pas pour l\'instant. <button class="linkbtn" id="retry">Réessayer</button></p>';
 function renderMons() {
   const x = sheetCtx, list = x.mons || [];
-  const st = x.monState === 'loading' ? '<div class="load">Recherche des lieux sur OpenStreetMap…</div>' : x.monState === 'err' ? '<p class="note">Impossible de joindre OpenStreetMap (réseau ?). Réessayez plus tard.</p>' : '';
-  $('#pane').innerHTML = (list.length ? `<ul class="list">${list.map((m, i) => `<li class="item" data-i="${esc(m.id)}"><div class="ic${m.star ? ' star' : ''}">${m.star ? '★' : i + 1}</div><div><h3>${esc(m.name)}</h3><p>${esc(m.type)}${m.star ? ' · incontournable' : ''}</p></div><div class="meta"><span class="dist">${fmtD(km(x.c.lat, x.c.lon, m.lat, m.lon))}</span><div class="row">${'<button class="tick" data-add="' + esc(m.id) + '" aria-label="Ajouter au voyage">+</button>'}${placeTick(m)}</div></div></li>`).join('')}</ul>` : (x.monState === 'ok' ? '<p class="empty">Aucun monument référencé ici.</p>' : '')) + st +
-    (list.length ? '<p class="note">★ sélection de la rédaction, le reste vient d\'OpenStreetMap et Wikidata, classé par notoriété. ✓ = visité, + = ajouter à un voyage.</p>' : '');
+  const top = list.slice(0, 10), rest = list.slice(10);
+  const st = x.monState === 'loading' ? skel(list.length ? 2 : 4, 'Recherche des lieux à visiter…') : x.monState === 'err' ? errMsg : '';
+  const card = m => { const im = imgOf(m.wiki); return `<article class="pc" data-i="${esc(m.id)}"><div class="pci${im ? '' : ' none'}" ${im ? `style="background-image:url(&quot;${esc(im)}&quot;)"` : ''}>${im ? '' : ICO.star}${m.star ? '<span class="badge">Incontournable</span>' : ''}</div><div class="pcb"><h3>${esc(m.name)}</h3><p>${esc(m.type)} · ${fmtD(km(x.c.lat, x.c.lon, m.lat, m.lon))}</p><div class="row">${addBtn(m)}${placeTick(m)}</div></div></article>`; };
+  $('#pane').innerHTML = (top.length ? `<div class="rail">${top.map(card).join('')}</div>` : '') +
+    (rest.length ? `<h4>${rest.length} autres lieux à voir</h4><ul class="list">${rest.map(m => { const im = imgOf(m.wiki); return `<li class="item" data-i="${esc(m.id)}"><div class="th${im ? '' : ' none'}" ${im ? `style="background-image:url(&quot;${esc(im)}&quot;)"` : ''}>${im ? '' : ICO.star}</div><div><h3>${esc(m.name)}</h3><p>${esc(m.type)} · ${fmtD(km(x.c.lat, x.c.lon, m.lat, m.lon))}</p></div><div class="meta row">${addBtn(m)}${placeTick(m)}</div></li>`; }).join('')}</ul>` : '') +
+    (x.monState === 'ok' && !list.length ? '<p class="empty">Aucun lieu référencé ici.</p>' : '') + st;
+  if ($('#retry')) $('#retry').onclick = loadMons;
   bindItems(list, 'mon');
-  drawPois(list, '#0f6e7a');
+  drawPois(list, 'mon');
 }
-function restoSub(r) { return [KIND[r.kind] || 'Restaurant', ...r.cuisines.slice(0, 2).map(k => CUIS[k] || k.replace(/_/g, ' '))].join(' · '); }
-async function loadRestos() {
-  const x = sheetCtx, need = Math.max(x.radius, 1000);
-  if (x.restos && x.fetchedR >= need && x.fetchedRef === x.ref) return renderPane();
-  x.resState = 'loading'; renderPane();
+function restoSub(r) { return [...(r.cuisines || []).slice(0, 2).map(k => CUIS[k] || k.replace(/_/g, ' ')), KIND[r.kind] || 'Restaurant'].filter((v, i, a) => a.indexOf(v) === i).slice(0, 2).join(' · '); }
+async function loadList(k) {
+  const x = sheetCtx, l = x.L[k], need = Math.max(l.radius, LISTS[k].def);
+  if (l.items && l.fetchedR >= need && l.fetchedRef === x.ref) { if (x.tab === k) renderPane(); return; }
+  l.state = 'loading'; if (x.tab === k) renderPane();
   try {
-    const d = await fetchRestos(x.ref.lat, x.ref.lon, need);
+    const d = await LISTS[k].fetch(x.ref.lat, x.ref.lon, need);
     if (sheetCtx !== x) return;
-    x.restos = d; x.fetchedR = need; x.fetchedRef = x.ref; x.resState = 'ok';
-  } catch (e) { if (sheetCtx !== x) return; x.resState = 'err'; }
-  if (x.tab === 'res') renderPane();
+    l.items = d; l.fetchedR = need; l.fetchedRef = x.ref; l.state = 'ok';
+    if (k === 'hot') wikiImages(d.map(h => h.wiki).filter(Boolean)).then(() => { if (sheetCtx === x && x.tab === k) renderPane(); });
+  } catch (e) { if (sheetCtx !== x) return; l.state = 'err'; }
+  if (x.tab === k) renderPane(); else updateCounts();
 }
-const price = n => '€'.repeat(n) + '<i>' + '€'.repeat(3 - n) + '</i>';
-function renderRestos() {
-  const x = sheetCtx;
-  const all = (x.restos || []).map(r => ({ ...r, d: km(x.ref.lat, x.ref.lon, r.lat, r.lon) })).filter(r => r.d * 1000 <= x.radius);
+const price = n => `<span class="pp">${'€'.repeat(n)}<i>${'€'.repeat(3 - n)}</i></span>`;
+function renderList(k) {
+  const x = sheetCtx, l = x.L[k], C = LISTS[k];
+  const all = (l.items || []).map(r => ({ ...r, d: km(x.ref.lat, x.ref.lon, r.lat, r.lon) })).filter(r => r.d * 1000 <= l.radius);
   const cnt = {};
-  all.forEach(r => r.cuisines.forEach(k => cnt[k] = (cnt[k] || 0) + 1));
-  const cuisines = Object.entries(cnt).sort((a, b) => b[1] - a[1]).slice(0, 40);
-  let list = all.filter(r => (!x.cuisine || (x.cuisine === 'veg' ? r.veg || r.cuisines.some(k => /veg/.test(k)) : r.cuisines.includes(x.cuisine))) && (!x.budgets.size || x.budgets.has(budgetOf(r))));
-  list.sort(x.sort === 'dist' ? (a, b) => a.d - b.d : x.sort === 'cheap' ? (a, b) => budgetOf(a) - budgetOf(b) || a.d - b.d : x.sort === 'exp' ? (a, b) => budgetOf(b) - budgetOf(a) || a.d - b.d : (a, b) => a.name.localeCompare(b.name, 'fr'));
-  const shown = list.slice(0, 120);
+  all.forEach(r => C.types(r).forEach(t => cnt[t] = (cnt[t] || 0) + 1));
+  const kcnt = {}; if (k === 'res') all.forEach(r => kcnt[r.kind] = (kcnt[r.kind] || 0) + 1);
+  const types = Object.entries(cnt).sort((a, b) => b[1] - a[1]).slice(0, 50);
+  const match = r => !l.type || (l.type === 'veg' ? r.veg || r.cuisines.some(t => /veg/.test(t)) : l.type.startsWith('k:') ? r.kind === l.type.slice(2) : C.types(r).includes(l.type));
+  let list = all.filter(r => match(r) && (!l.budgets.size || l.budgets.has(budgetOf(r))));
+  list.sort(l.sort === 'dist' ? (a, b) => a.d - b.d : l.sort === 'cheap' ? (a, b) => budgetOf(a) - budgetOf(b) || a.d - b.d : l.sort === 'exp' ? (a, b) => budgetOf(b) - budgetOf(a) || (b.stars || 0) - (a.stars || 0) || a.d - b.d : (a, b) => a.name.localeCompare(b.name, 'fr'));
+  const shown = list.slice(0, 200);
+  const opts = [];
+  if (k === 'res') { opts.push(...Object.entries(kcnt).sort((a, b) => b[1] - a[1]).map(([t, n]) => `<option value="k:${esc(t)}" ${l.type === 'k:' + t ? 'selected' : ''}>${esc(KIND[t] || t)} (${n})</option>`)); opts.push(`<option value="veg" ${l.type === 'veg' ? 'selected' : ''}>Végétarien</option>`); opts.push('<option disabled>──────</option>'); }
+  opts.push(...types.map(([t, n]) => `<option value="${esc(t)}" ${l.type === t ? 'selected' : ''}>${esc(C.typeName(t))} (${n})</option>`));
   $('#pane').innerHTML = `
-    <div class="chips scrollx" aria-label="Distance depuis">
-      <button class="chip" data-ref="c" aria-pressed="${x.ref.label === 'du centre'}">Depuis le centre</button>
-      <button class="chip" data-ref="me" aria-pressed="${x.ref.label === 'de ma position'}">Ma position</button>
-      <button class="chip" data-ref="pick" aria-pressed="${x.ref.label === 'du point choisi'}">Point sur la carte</button>
+    <div class="fbar">
+      <label class="fsel"><span>Depuis</span><select id="fref"><option value="c">le centre</option><option value="me">ma position</option><option value="pick">un point…</option></select></label>
+      <label class="fsel"><span>Rayon</span><select id="fr">${C.radii.map(([v, t]) => `<option value="${v}" ${l.radius === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label class="fsel"><span>${C.typeLabel}</span><select id="fc"><option value="">Tout</option>${opts.join('')}</select></label>
+      <label class="fsel"><span>Tri</span><select id="fs"><option value="dist">Plus proches</option><option value="cheap">Moins chers</option><option value="exp">${k === 'hot' ? 'Mieux classés' : 'Plus chics'}</option><option value="name">A → Z</option></select></label>
     </div>
-    <div class="filters">
-      <label>Distance max<select id="fr">${[[300, '300 m'], [500, '500 m'], [1000, '1 km'], [2000, '2 km'], [3000, '3 km']].map(([v, l]) => `<option value="${v}" ${x.radius === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-      <label>Trier par<select id="fs"><option value="dist">Distance</option><option value="cheap">Moins cher</option><option value="exp">Plus chic</option><option value="name">Nom</option></select></label>
-      <label style="grid-column:1/-1">Type de cuisine<select id="fc"><option value="">Toutes</option><option value="veg">Végétarien / vegan</option>${cuisines.map(([k, n]) => `<option value="${esc(k)}" ${x.cuisine === k ? 'selected' : ''}>${esc(CUIS[k] || k.replace(/_/g, ' '))} (${n})</option>`).join('')}</select></label>
-    </div>
-    <div class="chips" aria-label="Budget">${[1, 2, 3].map(b => `<button class="chip" data-b="${b}" aria-pressed="${x.budgets.has(b)}">${'€'.repeat(b)}</button>`).join('')}</div>
-    ${x.resState === 'loading' ? '<div class="load">Recherche des restaurants…</div>' : x.resState === 'err' ? '<p class="note">Impossible de joindre OpenStreetMap. Réessayez.</p>' : ''}
-    ${x.resState === 'ok' ? `<p class="note">${list.length} adresse${list.length > 1 ? 's' : ''} à moins de ${fmtD(x.radius / 1000)} ${x.ref.label}${list.length > 120 ? ' (120 premières)' : ''}.</p>` : ''}
-    <ul class="list">${shown.map(r => `<li class="item" data-i="${esc(r.id)}"><div class="ic">${esc((CUIS[r.cuisines[0]] || r.name)[0].toUpperCase())}</div><div><h3>${esc(r.name)}</h3><p>${esc(restoSub(r))}</p></div><div class="meta"><span class="dist">${fmtD(r.d)}</span><button class="price chip" data-p="${esc(r.id)}" aria-label="Budget, toucher pour corriger">${price(budgetOf(r))}</button><div class="row"><button class="tick" data-add="${esc(r.id)}" aria-label="Ajouter au voyage">+</button>${placeTick(r)}</div></div></li>`).join('')}</ul>
-    ${x.resState === 'ok' && !list.length ? '<p class="empty">Rien avec ces filtres. Élargissez la distance.</p>' : ''}
-    <p class="note">Budget estimé d'après le type d'adresse (OpenStreetMap ne donne presque jamais les prix). Touchez le prix pour le corriger : votre choix est gardé.</p>`;
-  $('#fs').value = x.sort;
-  $('#fr').onchange = e => { x.radius = +e.target.value; x.radius > x.fetchedR ? loadRestos() : renderPane(); };
-  $('#fs').onchange = e => { x.sort = e.target.value; renderPane(); };
-  $('#fc').onchange = e => { x.cuisine = e.target.value; renderPane(); };
-  $('#pane').querySelectorAll('[data-b]').forEach(b => b.onclick = () => { const v = +b.dataset.b; x.budgets.has(v) ? x.budgets.delete(v) : x.budgets.add(v); renderPane(); });
+    <div class="chips">${C.budgets.map(([b, t]) => `<button class="chip" data-b="${b}" aria-pressed="${l.budgets.has(b)}">${t}</button>`).join('')}</div>
+    ${k === 'hot' ? `<a class="extl" href="https://www.booking.com/searchresults.fr.html?ss=${encodeURIComponent(x.c.name)}" target="_blank" rel="noopener">${ICO.bed}<span>Voir prix et disponibilités sur Booking</span>${ICO.ext}</a><a class="extl" href="https://www.airbnb.fr/s/${encodeURIComponent(x.c.name)}/homes" target="_blank" rel="noopener">${ICO.bed}<span>Logements sur Airbnb</span>${ICO.ext}</a>` : ''}
+    ${l.state === 'loading' ? skel(5, C.wait + ' (jusqu\'à 10 secondes)') : l.state === 'err' ? errMsg : ''}
+    ${l.state === 'ok' ? `<p class="note">${list.length} ${C.word}${list.length > 1 ? 's' : ''} à moins de ${fmtD(l.radius / 1000)} ${x.ref.label}${list.length > 200 ? ' · 200 premiers' : ''}</p>` : ''}
+    <ul class="list">${shown.map(r => { const im = imgOf(r.wiki); return `<li class="item" data-i="${esc(r.id)}">${im ? `<div class="th" style="background-image:url(&quot;${esc(im)}&quot;)"></div>` : `<div class="av ${kindCls(r.kind)}">${kindIcon(r.kind)}</div>`}<div><h3>${esc(r.name)}</h3><p>${esc(C.sub(r))}</p><p class="sub2"><span class="dist">${fmtD(r.d)}</span><button class="pbtn" data-p="${esc(r.id)}" aria-label="Budget, toucher pour corriger">${price(budgetOf(r))}</button></p></div><div class="meta row">${addBtn(r)}${placeTick(r)}</div></li>`; }).join('')}</ul>
+    ${l.state === 'ok' && !list.length ? '<p class="empty">Rien avec ces filtres. Élargissez le rayon.</p>' : ''}
+    ${l.state === 'ok' && list.length ? `<p class="note">${k === 'hot' ? 'Gamme estimée d\'après le type et les étoiles. Prix réels sur Booking.' : 'Prix estimés d\'après le type d\'adresse (OpenStreetMap ne donne presque jamais les prix).'} Touchez un prix pour le corriger.</p>` : ''}`;
+  $('#fs').value = l.sort;
+  $('#fref').value = x.ref.label === 'de ma position' ? 'me' : x.ref.label === 'du point choisi' ? 'pick' : 'c';
+  $('#fref').onchange = e => setRef(e.target.value);
+  $('#fr').onchange = e => { l.radius = +e.target.value; l.radius > l.fetchedR ? loadList(k) : renderPane(); };
+  $('#fs').onchange = e => { l.sort = e.target.value; renderPane(); };
+  $('#fc').onchange = e => { l.type = e.target.value; renderPane(); };
+  if ($('#retry')) $('#retry').onclick = () => loadList(k);
+  $('#pane').querySelectorAll('[data-b]').forEach(b => b.onclick = () => { const v = +b.dataset.b; l.budgets.has(v) ? l.budgets.delete(v) : l.budgets.add(v); renderPane(); });
   $('#pane').querySelectorAll('[data-p]').forEach(b => b.onclick = ev => { ev.stopPropagation(); const r = all.find(q => q.id === b.dataset.p); S.budget[r.id] = budgetOf(r) % 3 + 1; save(); b.innerHTML = price(S.budget[r.id]); });
-  $('#pane').querySelectorAll('[data-ref]').forEach(b => b.onclick = () => setRef(b.dataset.ref));
-  bindItems(shown, 'res');
-  drawPois(shown, '#13202b');
+  bindItems(shown, k);
+  drawPois(shown, k);
+}
+
+/* ---------- Y aller : vols, trains, bus, transports sur place ---------- */
+async function loadGo() {
+  const x = sheetCtx; x.go = { state: 'loading' }; renderPane();
+  const { lat, lon } = x.c;
+  const q = `[out:json][timeout:30];(nwr["aeroway"="aerodrome"]["iata"](around:90000,${lat},${lon});nwr["railway"="station"]["name"](around:6000,${lat},${lon});nwr["amenity"="bus_station"]["name"](around:6000,${lat},${lon}););out center tags 300;`;
+  try {
+    const d = await overpass(q);
+    if (sheetCtx !== x) return;
+    const it = d.map(e => ({ id: e.id, name: pname(e.t), lat: e.lat, lon: e.lon, t: e.t, d: km(lat, lon, e.lat, e.lon) }));
+    const big = t => (t.wikidata ? 2 : 0) + (/international/i.test(t.name || '') ? 1 : 0) + (t.aerodrome === 'international' || t['aerodrome:type'] === 'international' ? 2 : 0);
+    x.go = { state: 'ok',
+      air: it.filter(e => e.t.aeroway).sort((a, b) => big(b.t) - big(a.t) || a.d - b.d).slice(0, 4),
+      rail: it.filter(e => e.t.railway).sort((a, b) => (b.t.wikidata ? 1 : 0) - (a.t.wikidata ? 1 : 0) || a.d - b.d).slice(0, 5),
+      bus: it.filter(e => e.t.amenity === 'bus_station').sort((a, b) => a.d - b.d).slice(0, 3),
+      metro: d.some(e => /subway|light_rail|tram/.test(e.t.station || e.t.train || '') || e.t.subway === 'yes') };
+  } catch (e) { if (sheetCtx !== x) return; x.go = { state: 'err' }; }
+  if (x.tab === 'go') renderPane();
+}
+function renderGo() {
+  const x = sheetCtx, c = x.c, g = x.go || {}, home = S.home || '';
+  const to = encodeURIComponent(c.name), from = encodeURIComponent(home);
+  const L1 = (href, ic, t, s) => `<a class="extl" href="${esc(href)}" target="_blank" rel="noopener">${ic}<span>${t}${s ? `<small>${s}</small>` : ''}</span>${ICO.ext}</a>`;
+  const air = (g.air || []).map(a => `<li class="item" data-i="${esc(a.id)}"><div class="av k-air">${ICO.plane}</div><div><h3>${esc(a.name)}</h3><p>${esc(a.t.iata)} · à ${fmtD(a.d)} du centre</p></div></li>`).join('');
+  const rail = (g.rail || []).map(a => `<li class="item" data-i="${esc(a.id)}"><div class="av k-rail">${ICO.train}</div><div><h3>${esc(a.name)}</h3><p>Gare · à ${fmtD(a.d)}</p></div></li>`).join('');
+  const bus = (g.bus || []).map(a => `<li class="item" data-i="${esc(a.id)}"><div class="av k-bus">${ICO.bus}</div><div><h3>${esc(a.name)}</h3><p>Gare routière · à ${fmtD(a.d)}</p></div></li>`).join('');
+  const iata = g.air?.[0]?.t.iata;
+  $('#pane').innerHTML = `
+    <label class="field">Je pars de<input id="home" value="${esc(home)}" placeholder="Ex. Lyon" autocomplete="address-level2"></label>
+    <h4>Billets</h4>
+    ${L1(`https://www.google.com/travel/flights?q=${encodeURIComponent('Vols ' + (home ? 'de ' + home + ' ' : '') + 'vers ' + c.name)}&hl=fr`, ICO.plane, 'Vols vers ' + esc(c.name), 'Google Flights, comparateur de prix')}
+    ${iata ? L1(`https://www.skyscanner.fr/transport/vols-vers/${encodeURIComponent(iata.toLowerCase())}/`, ICO.plane, 'Vols vers ' + esc(iata), 'Skyscanner') : ''}
+    ${L1(`https://www.rome2rio.com/fr/s/${home ? from : 'Paris'}/${to}`, ICO.route, 'Toutes les façons d\'y aller', 'Avion, train, bus, ferry, voiture (Rome2Rio)')}
+    ${L1(`https://www.thetrainline.com/fr`, ICO.train, 'Trains et bus en Europe', 'Trainline')}
+    ${home ? L1(`https://www.blablacar.fr/search?fn=${from}&tn=${to}`, ICO.car, 'Covoiturage ' + esc(home) + ' → ' + esc(c.name), 'BlaBlaCar') : ''}
+    <h4>Sur place</h4>
+    ${L1(`https://www.google.com/maps/@?api=1&map_action=map&center=${c.lat},${c.lon}&zoom=13&layer=transit`, ICO.bus, 'Plan des transports en commun', 'Lignes de métro, tram et bus (Google Maps)')}
+    ${g.state === 'loading' ? skel(3, 'Recherche des aéroports et gares…') : g.state === 'err' ? errMsg : `
+      ${air ? `<h4>Aéroports</h4><ul class="list">${air}</ul>` : ''}
+      ${rail ? `<h4>Gares</h4><ul class="list">${rail}</ul>` : ''}
+      ${bus ? `<h4>Gares routières</h4><ul class="list">${bus}</ul>` : ''}`}
+    <p class="note">Les prix et horaires s'affichent sur les sites ouverts par ces liens : l'appli ne vend pas de billets.</p>`;
+  $('#home').onchange = e => { S.home = e.target.value.trim(); save(); renderPane(); };
+  if ($('#retry')) $('#retry').onclick = loadGo;
+  const pts = [...(g.air || []), ...(g.rail || []), ...(g.bus || [])].map(a => ({ ...a, type: a.t.aeroway ? 'Aéroport' : a.t.railway ? 'Gare' : 'Gare routière', kind: a.t.aeroway ? 'air' : 'rail' }));
+  $('#pane').querySelectorAll('[data-i]').forEach(li => li.onclick = () => focusPoi(pts.find(q => q.id === li.dataset.i), 'mon'));
+  poiLayer.clearLayers();
 }
 function setRef(k) {
-  const x = sheetCtx;
-  if (k === 'c') { x.ref = { lat: x.c.lat, lon: x.c.lon, label: 'du centre' }; loadRestos(); }
-  else if (k === 'me') locateMe(p => { if (sheetCtx !== x) return; x.ref = { lat: p.lat, lon: p.lon, label: 'de ma position' }; loadRestos(); });
-  else { mode = 'pick'; toast('Touchez la carte pour choisir le point'); sheet.classList.replace('full', 'half'); pickCb = ll => { if (sheetCtx !== x) return; x.ref = { lat: ll.lat, lon: ll.lng, label: 'du point choisi' }; loadRestos(); }; }
+  const x = sheetCtx, t = LISTS[x.tab] ? x.tab : 'res';
+  const reload = () => { loadList(t); const o = t === 'res' ? 'hot' : 'res'; x.L[o].items = null; x.L[o].state = ''; };
+  if (k === 'c') { x.ref = { lat: x.c.lat, lon: x.c.lon, label: 'du centre' }; reload(); }
+  else if (k === 'me') locateMe(p => { if (sheetCtx !== x) return; x.ref = { lat: p.lat, lon: p.lon, label: 'de ma position' }; reload(); });
+  else { mode = 'pick'; toast('Touchez la carte pour choisir le point'); sheet.classList.replace('full', 'half'); pickCb = ll => { if (sheetCtx !== x) return; x.ref = { lat: ll.lat, lon: ll.lng, label: 'du point choisi' }; reload(); }; }
 }
 
 /* ---------- visites ---------- */
@@ -309,7 +470,7 @@ function toggleCity(c) {
 }
 function togglePlace(p, kind) {
   if (S.places[p.id]) delete S.places[p.id];
-  else { const c = sheetCtx?.c; S.places[p.id] = { name: p.name, kind, type: kind === 'res' ? restoSub(p) : p.type, lat: p.lat, lon: p.lon, city: c && !c.point ? c.name : '', iso: c?.iso || nearestCity(p.lat, p.lon)?.iso, date: today() }; toast('Marqué comme visité'); }
+  else { const c = sheetCtx?.c; S.places[p.id] = { name: p.name, kind, type: LISTS[kind] ? LISTS[kind].sub(p) : p.type, lat: p.lat, lon: p.lon, city: c && !c.point ? c.name : '', iso: c?.iso || nearestCity(p.lat, p.lon)?.iso, date: today() }; toast('Marqué comme visité'); }
   save();
   if (countryLayer) countryLayer.setStyle(countryStyle);
 }
@@ -360,7 +521,7 @@ function visitedSheet() {
     <div class="stats"><div><b>${isos.size}</b><span>pays</span></div><div><b>${cs.length}</b><span>villes</span></div><div><b>${ps.length}</b><span>lieux</span></div></div>
     <button class="btn pri" id="here" style="width:100%;justify-content:center;margin-top:10px">Je suis ici : marquer un lieu</button>
     <h4>Villes</h4>${cs.length ? `<ul class="list">${cs.map(([id, c]) => `<li class="item" data-go="${esc(id)}"><div class="ic star">${esc(c.name[0])}</div><div><h3>${esc(c.name)}</h3><p>${esc(c.country || '')} · ${fmtDate(c.date)}</p></div><div class="meta"><button class="tick on" data-rc="${esc(id)}" aria-label="Retirer">✓</button></div></li>`).join('')}</ul>` : '<p class="note">Aucune ville pour l\'instant. Ouvrez une ville sur la carte ou utilisez « Je suis ici ».</p>'}
-    <h4>Lieux</h4>${ps.length ? `<ul class="list">${ps.map(([id, p]) => `<li class="item" data-gp="${esc(id)}"><div class="ic">${p.kind === 'res' ? 'R' : 'M'}</div><div><h3>${esc(p.name)}</h3><p>${esc([p.type, p.city].filter(Boolean).join(' · '))} · ${fmtDate(p.date)}</p></div><div class="meta"><button class="tick on" data-rp="${esc(id)}" aria-label="Retirer">✓</button></div></li>`).join('')}</ul>` : '<p class="note">Aucun lieu coché.</p>'}`, 'full');
+    <h4>Lieux</h4>${ps.length ? `<ul class="list">${ps.map(([id, p]) => `<li class="item" data-gp="${esc(id)}"><div class="ic">${p.kind === 'res' ? 'R' : p.kind === 'hot' ? 'H' : 'M'}</div><div><h3>${esc(p.name)}</h3><p>${esc([p.type, p.city].filter(Boolean).join(' · '))} · ${fmtDate(p.date)}</p></div><div class="meta"><button class="tick on" data-rp="${esc(id)}" aria-label="Retirer">✓</button></div></li>`).join('')}</ul>` : '<p class="note">Aucun lieu coché.</p>'}`, 'full');
   $('#here').onclick = hereSheet;
   $('#sb').querySelectorAll('[data-rc]').forEach(b => b.onclick = ev => { ev.stopPropagation(); delete S.cities[b.dataset.rc]; save(); drawCities(); visitedSheet(); });
   $('#sb').querySelectorAll('[data-rp]').forEach(b => b.onclick = ev => { ev.stopPropagation(); delete S.places[b.dataset.rp]; save(); visitedSheet(); });
@@ -378,7 +539,7 @@ function addStop(t, c, nights = 2) {
 function addPlaceToTrip(t, c, p, kind) {
   let st = t.stops.find(s => km(s.lat, s.lon, p.lat, p.lon) < 40);
   if (!st) { addStop(t, c.point ? { name: p.name, lat: p.lat, lon: p.lon } : c); st = t.stops[t.stops.length - 1]; }
-  if (!st.places.some(q => q.id === p.id)) st.places.push({ id: p.id, name: p.name, kind, type: kind === 'res' ? restoSub(p) : p.type, lat: p.lat, lon: p.lon, day: 0 });
+  if (!st.places.some(q => q.id === p.id)) st.places.push({ id: p.id, name: p.name, kind, type: LISTS[kind] ? LISTS[kind].sub(p) : p.type, lat: p.lat, lon: p.lon, day: 0 });
   save(); toast(p.name + ' ajouté à ' + st.name);
 }
 function pickTrip(cb) {
@@ -399,14 +560,16 @@ function drawTrip(stops) {
   stops.forEach((s, i) => tripLayer.addLayer(L.marker([s.lat, s.lon], { icon: L.divIcon({ className: 'pinlbl', html: `<div class="pin" style="background:#ff5a3c"></div><span>${i + 1}. ${esc(s.name)}</span>`, iconSize: [14, 14], iconAnchor: [7, 7] }) })));
   map.flyToBounds(L.latLngBounds(ll).pad(.4), { maxZoom: 11, duration: .8, paddingBottomRight: [0, innerHeight * .4] });
 }
+const tcImg = names => { const ims = names.map(n => imgOf('fr:' + n)).filter(Boolean).slice(0, 3); return `<div class="tcimg">${ims.length ? ims.map(u => `<i style="background-image:url(&quot;${esc(u)}&quot;)"></i>`).join('') : '<i></i>'}</div>`; };
 function tripsSheet() {
-  sheetCtx = { kind: 'trips' }; setTab('trips', true); tripLayer.clearLayers();
+  sheetCtx = { kind: 'trips' }; setTab('trips', true);
+  { const ctx = sheetCtx, miss = [...S.trips.flatMap(t => t.stops.map(x => x.name)), ...window.TRIPS.flatMap(t => t[2].map(x => x[0]))].map(n => 'fr:' + n).filter(k => !(k in IMG)); if (miss.length) wikiImages(miss, 640).then(n => { if (n && sheetCtx === ctx) tripsSheet(); }); } tripLayer.clearLayers();
   openSheet('Voyages', 'Vos projets et des idées de parcours', `
     <div class="row"><button class="btn pri" id="nt">+ Créer un voyage</button><button class="btn pri" id="cp">Plan selon un pays</button><button class="btn" id="imp">Importer d'un ami</button></div>
     <h4>Mes voyages</h4>
-    ${S.trips.length ? S.trips.map((t, i) => `<div class="card" data-t="${i}" role="button"><h3>${esc(t.name)}</h3><p>${t.stops.map(s => esc(s.name)).join(' → ') || 'Aucune étape'}${t.start ? ' · départ ' + fmtDate(t.start) : ''}</p></div>`).join('') : '<p class="note">Pas encore de voyage. Créez-en un, ou partez d\'une idée ci-dessous.</p>'}
+    ${S.trips.length ? S.trips.map((t, i) => `<div class="card tc" data-t="${i}" role="button">${tcImg(t.stops.map(x => x.name))}<h3>${esc(t.name)}</h3><p>${t.stops.map(s => esc(s.name)).join(' → ') || 'Aucune étape'}${t.start ? ' · départ ' + fmtDate(t.start) : ''}</p></div>`).join('') : '<p class="note">Pas encore de voyage. Créez-en un, ou partez d\'une idée ci-dessous.</p>'}
     <h4>Idées de voyages</h4>
-    ${window.TRIPS.map((t, i) => `<div class="card" data-s="${i}" role="button"><h3>${esc(t[0])}</h3><p>${esc(t[1])}</p><p>${t[2].map(s => esc(s[0]) + ' ' + s[3] + ' n.').join(' → ')}</p></div>`).join('')}`, 'full');
+    ${window.TRIPS.map((t, i) => `<div class="card tc" data-s="${i}" role="button">${tcImg(t[2].map(x => x[0]))}<h3>${esc(t[0])}</h3><p>${esc(t[1])}</p><p>${t[2].map(s => esc(s[0]) + ' ' + s[3] + ' n.').join(' → ')}</p></div>`).join('')}`, 'full');
   $('#nt').onclick = () => openTrip(newTrip());
   $('#imp').onclick = importSheet;
   $('#cp').onclick = () => { planCountry = true; sheet.classList.replace('full', 'half'); $('#q').focus(); toast('Cherchez un pays (ou touchez-le sur la carte)'); };
@@ -460,6 +623,7 @@ function countryPlan(p, days = 7, pace = 3) {
 }
 function openTrip(t) {
   sheetCtx = { kind: 'trip', t }; setTab('trips', true);
+  const miss = t.stops.map(s => 'fr:' + s.name).filter(k => !(k in IMG)); if (miss.length) wikiImages(miss, 640).then(n => { if (n && sheetCtx?.t === t) openTrip(t); });
   drawTrip(t.stops);
   const total = t.stops.reduce((a, s) => a + (+s.nights || 0), 0);
   let day = 0;
@@ -468,10 +632,9 @@ function openTrip(t) {
     <label class="field">Nom du voyage<input id="tn" value="${esc(t.name)}"></label>
     <label class="field">Date de départ<input id="td" type="date" value="${esc(t.start)}"></label>
     <h4>Étapes</h4>
-    ${t.stops.length ? `<ol class="stops">${t.stops.map((s, i) => { const from = day; day += +s.nights || 0; const byDay = {}; s.places.forEach(p => (byDay[p.day || 0] ||= []).push(p)); return `<li style="flex-wrap:wrap"><span class="n" data-oc="${i}" role="button">${esc(s.name)}<small>Jours ${from + 1} à ${Math.max(from + 1, day)} · ${s.places.length} lieu${s.places.length > 1 ? 'x' : ''}</small></span>
-      <button class="mini" data-m="${i}" aria-label="Moins une nuit">−</button><b style="width:22px;text-align:center">${s.nights}</b><button class="mini" data-p="${i}" aria-label="Plus une nuit">+</button>
-      <button class="mini" data-u="${i}" aria-label="Monter">↑</button><button class="mini" data-x="${i}" aria-label="Supprimer">×</button>
-      ${s.places.length ? `<div style="flex-basis:100%;padding-left:36px">${Object.keys(byDay).sort((a, b) => a - b).map(dk => `${+dk ? `<div class="dayh"><b>Jour ${dk}</b></div>` : ''}${byDay[dk].map(p => `<div class="row" style="justify-content:space-between;padding:4px 0;font-size:14px"><span>${p.kind === 'res' ? 'Repas : ' : ''}${esc(p.name)}</span><button class="mini" data-rp="${i}:${esc(p.id)}" aria-label="Retirer">×</button></div>`).join('')}`).join('')}</div>` : ''}</li>`; }).join('')}</ol>` : '<p class="note">Ajoutez une première étape.</p>'}
+    ${t.stops.length ? `<ol class="tl">${t.stops.map((s, i) => { const from = day; day += +s.nights || 0; const byDay = {}; s.places.forEach(p => (byDay[p.day || 0] ||= []).push(p)); const im = imgOf('fr:' + s.name); return `<li data-n="${i + 1}"><div class="tlimg" data-oc="${i}" role="button" ${im ? `style="background-image:linear-gradient(180deg,#0000 50%,#0007),url(&quot;${esc(im)}&quot;)"` : ''}><span>${esc(s.name)}</span></div><div class="tlb">
+      <div class="row"><small>Jours ${from + 1} à ${Math.max(from + 1, day)} · ${s.places.length} lieu${s.places.length > 1 ? 'x' : ''}</small><span class="row" style="gap:4px"><button class="mini" data-m="${i}" aria-label="Moins une nuit">−</button><b style="width:44px;text-align:center;font-size:13px">${s.nights} nuit${s.nights > 1 ? 's' : ''}</b><button class="mini" data-p="${i}" aria-label="Plus une nuit">+</button><button class="mini" data-u="${i}" aria-label="Monter">↑</button><button class="mini" data-x="${i}" aria-label="Supprimer">×</button></span></div>
+      ${Object.keys(byDay).sort((a, b) => a - b).map(dk => `${+dk ? `<div class="dayh"><b>Jour ${dk}</b></div>` : ''}${byDay[dk].map(p => `<div class="tlp"><span>${p.kind === 'res' ? 'Repas : ' : p.kind === 'hot' ? 'Nuit : ' : ''}${esc(p.name)}</span><button class="mini" data-rp="${i}:${esc(p.id)}" aria-label="Retirer">×</button></div>`).join('')}`).join('')}</div></li>`; }).join('')}</ol>` : '<p class="note">Ajoutez une première étape.</p>'}
     <div class="row"><button class="btn pri" id="as">+ Ajouter une étape</button></div>
     <h4>Partager avec les amis</h4>
     <p class="note">Envoyez le code du voyage : vos amis l'importent dans leur appli via « Importer d'un ami ».</p>
@@ -522,7 +685,7 @@ async function autoPlan(c) {
       while (pick.length) { const l = route[route.length - 1]; let bi = 0, bd = 1e9; pick.forEach((m, i) => { const d = km(l.lat, l.lon, m.lat, m.lon); if (d < bd) { bd = d; bi = i; } }); route.push(pick.splice(bi, 1)[0]); }
       const per = Math.ceil(route.length / n);
       let restos = [];
-      try { restos = await fetchRestos(c.lat, c.lon, 3000); } catch (e) {}
+      try { restos = await fetchRestos(c.lat, c.lon, 2000); } catch (e) {}
       const t = newTrip(c.name + ' en ' + n + ' jour' + (n > 1 ? 's' : ''));
       t.stops.push({ id: uid(), name: c.name, country: c.country || '', iso: c.iso || null, lat: c.lat, lon: c.lon, nights: n, places: [] });
       const st = t.stops[0], used = new Set();
