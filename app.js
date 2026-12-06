@@ -6,6 +6,7 @@ const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLow
 const km = (a, b, c, d) => { const R = 6371, r = Math.PI / 180, x = Math.sin((c - a) * r / 2), y = Math.sin((d - b) * r / 2); return 2 * R * Math.asin(Math.sqrt(x * x + Math.cos(a * r) * Math.cos(c * r) * y * y)); };
 const fmtD = k => k < 1 ? Math.round(k * 1000 / 10) * 10 + ' m' : (k < 10 ? k.toFixed(1).replace('.0', '').replace('.', ',') : Math.round(k)) + ' km';
 const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+window.kmDist = km;
 const fmtDate = s => { if (!s) return ''; const [y, m, d] = s.split('-'); return d + '/' + m + '/' + y; };
 let toastT;
 const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 2600); };
@@ -692,7 +693,7 @@ function visitedSheet() {
 
 /* ---------- voyages ---------- */
 const uid = () => Math.random().toString(36).slice(2, 9);
-function newTrip(name) { const t = { id: uid(), name: name || 'Nouveau voyage', start: '', stops: [] }; S.trips.unshift(t); save(); return t; }
+function newTrip(name) { const d = tripDef(); const t = { id: uid(), name: name || 'Nouveau voyage', start: '', stops: [], pax: d.pax, style: d.style, budget: d.budget }; S.trips.unshift(t); save(); return t; }
 function addStop(t, c, nights = 2) {
   t.stops.push({ id: uid(), name: c.name, country: c.country || '', iso: c.iso || null, lat: c.lat, lon: c.lon, nights, places: [] }); save();
   toast(c.name + ' ajouté à « ' + t.name + ' »');
@@ -724,6 +725,79 @@ function drawTrip(stops) {
   if (stops.length === 1) fly(stops[0].lat, stops[0].lon, 10); else fitBox([b[0] - .5, b[1] - .5, b[2] + .5, b[3] + .5], 9);
 }
 function clearTrip() { setData('trip', fc([])); setData('tripstops', fc([])); }
+/* ---------- budget ---------- */
+const B = window.BUDGET, BL = B.L;
+function tripDef() { return Object.assign({ pax: 2, style: 2, budget: '' }, S.tripDef || {}); }
+function setDef(k, v) { S.tripDef = Object.assign(tripDef(), { [k]: v }); save(); }
+function homeCity() { return S.home ? B.findHome(S.home, CITIES) : null; }
+function withIso(stops) { return stops.map(s => { if (s.iso && s.pop) return s; const c = nearestCity(s.lat, s.lon, 60); return { ...s, iso: s.iso || c?.iso || null, pop: c?.pop || 0 }; }); }
+function estTrip(stops, o) { return B.estimate(withIso(stops), { pax: o.pax || 2, style: o.style || 2, home: homeCity() }); }
+function budgetLine(t) {
+  if (!t.stops.length) return '';
+  const e = estTrip(t.stops, t), max = +t.budget;
+  const st = max ? (e.total <= max ? `<b class="ok">${BL('dans le budget', 'within budget')}</b>` : `<b class="ko">${BL('dépasse de ', 'over by ')}${B.money(e.total - max)}</b>`) : '';
+  return `<p class="bline" data-notr>≈ ${B.money(e.total)} · ${t.pax || 2} ${BL('pers.', 'ppl')}${st ? ' · ' + st : ''}</p>`;
+}
+function gauge(total, max) {
+  if (!max) return '';
+  const pct = total / max, over = pct > 1;
+  return `<div class="gauge${over ? ' over' : ''}"><i style="width:${Math.min(100, pct * 100).toFixed(1)}%"></i></div>
+    <p class="bstat ${over ? 'ko' : 'ok'}">${over ? BL('Dépasse votre budget de ', 'Over your budget by ') + B.money(total - max) : BL('Dans votre budget · il reste ', 'Within your budget · ') + B.money(max - total) + BL('', ' left')}</p>`;
+}
+function budgetCard(t, onChange) {
+  const e = estTrip(t.stops, t), max = +t.budget || 0, h = homeCity(), pax = t.pax || 2, style = t.style || 2;
+  const rows = [['fly', BL('Vols aller-retour', 'Return flights'), '✈︎'], ['bed', BL('Hébergement', 'Accommodation'), '🛏'], ['food', BL('Repas', 'Food'), '🍽'], ['between', BL('Trajets entre étapes', 'Travel between stops'), '🚆'], ['local', BL('Transports sur place', 'Local transport'), '🚇'], ['fun', BL('Visites et activités', 'Sights and activities'), '🎟']];
+  const top = Math.max(1, ...rows.map(r => e[r[0]]));
+  let tip = '';
+  if (max && e.total > max) {
+    const alt = [1, 2].filter(s => s < style).map(s => [s, estTrip(t.stops, { ...t, style: s })]).find(([, x]) => x.total <= max);
+    const perNight = e.days ? Math.round((e.bed + e.food + e.local + e.fun) / e.days) : 0;
+    tip = alt ? BL(`En style ${B.STYLE[alt[0]].name} : ≈ ${B.money(alt[1].total)}, ça passe.`, `In ${B.STYLE[alt[0]].name} style: ≈ ${B.money(alt[1].total)}, that fits.`)
+      : perNight ? BL(`Chaque nuit en moins fait économiser environ ${B.money(perNight)}.`, `Each night less saves about ${B.money(perNight)}.`) : '';
+  }
+  return `<div class="bud" data-notr>
+    <div class="bgrid">
+      <label class="field">${BL('Mon budget total (€)', 'My total budget (€)')}<input id="bmax" type="number" inputmode="numeric" min="0" step="50" placeholder="${BL('Ex. 1500', 'e.g. 1500')}" value="${esc(t.budget || '')}"></label>
+      <label class="field">${BL('Départ de', 'Leaving from')}<input id="bhome" value="${esc(S.home || '')}" placeholder="${BL('Ex. Paris', 'e.g. London')}" autocomplete="address-level2"></label>
+    </div>
+    <div class="brow"><span>${BL('Voyageurs', 'Travellers')}</span><span class="row" style="gap:4px"><button class="mini" id="paxm" aria-label="−">−</button><b class="paxn">${pax}</b><button class="mini" id="paxp" aria-label="+">+</button></span></div>
+    <div class="chips">${[1, 2, 3].map(s => `<button class="chip" data-sty="${s}" aria-pressed="${s === style}">${'€'.repeat(s)} ${B.STYLE[s].name}</button>`).join('')}</div>
+    ${t.stops.length ? `<div class="bsum"><div><small>${BL('Estimation', 'Estimate')}</small><strong>${B.money(e.total)}</strong></div><div><small>${BL('par personne', 'per person')}</small><strong class="pp">${B.money(e.pp)}</strong></div></div>
+    ${gauge(e.total, max)}
+    ${tip ? `<p class="btip">${tip}</p>` : ''}
+    <ul class="bdet">${rows.map(([k, l, ic]) => `<li><span class="bi">${ic}</span><span class="bl">${l}${k === 'fly' && !h ? `<small>${S.home ? BL('ville de départ introuvable', 'departure city not found') : BL('ajoutez votre ville de départ', 'add your departure city')}</small>` : ''}</span><span class="bb"><i style="width:${(e[k] / top * 100).toFixed(1)}%"></i></span><b>${B.money(e[k])}</b></li>`).join('')}</ul>
+    <p class="note">${BL('Estimation selon le niveau de prix de chaque pays, la durée et le style choisi (vols en éco, train ou bus sous 600 km). Les vrais prix varient selon la saison : vérifiez-les dans l\'onglet Y aller de chaque ville.', 'Estimate based on each country\'s price level, length of stay and chosen style (economy flights, train or bus under 600 km). Real prices vary by season: check them in each city\'s Get there tab.')}</p>` : `<p class="note">${BL('Ajoutez des étapes pour voir l\'estimation.', 'Add stops to see the estimate.')}</p>`}
+  </div>`;
+}
+function wireBudget(t, redraw) {
+  const sb = $('#sb');
+  sb.querySelector('#bmax').onchange = e => { const v = Math.max(0, Math.round(+e.target.value || 0)) || ''; t.budget = v; setDef('budget', v); save(); redraw(); };
+  sb.querySelector('#bhome').onchange = e => { S.home = e.target.value.trim(); save(); redraw(); if (S.home && !homeCity()) toast(BL('Ville de départ introuvable dans la liste', 'Departure city not found')); };
+  sb.querySelector('#paxm').onclick = () => { t.pax = Math.max(1, (t.pax || 2) - 1); setDef('pax', t.pax); save(); redraw(); };
+  sb.querySelector('#paxp').onclick = () => { t.pax = Math.min(20, (t.pax || 2) + 1); setDef('pax', t.pax); save(); redraw(); };
+  sb.querySelectorAll('[data-sty]').forEach(b => b.onclick = () => { t.style = +b.dataset.sty; setDef('style', t.style); save(); redraw(); });
+}
+// estimation compacte pour les plans proposés (pays, idées) : les trois styles, celui qui rentre dans le budget
+function planBudget(stops, redraw) {
+  const d = tripDef(), max = +d.budget || 0, h = homeCity();
+  const ests = [1, 2, 3].map(s => estTrip(stops, { pax: d.pax, style: s }));
+  return `<div class="bud" data-notr><h4 style="margin-top:4px">${BL('Budget estimé', 'Estimated budget')}</h4>
+    <div class="bgrid">
+      <label class="field">${BL('Mon budget total (€)', 'My total budget (€)')}<input id="bmax" type="number" inputmode="numeric" min="0" step="50" placeholder="${BL('Ex. 1500', 'e.g. 1500')}" value="${esc(d.budget || '')}"></label>
+      <label class="field">${BL('Départ de', 'Leaving from')}<input id="bhome" value="${esc(S.home || '')}" placeholder="${BL('Ex. Paris', 'e.g. London')}"></label>
+    </div>
+    <div class="brow"><span>${BL('Voyageurs', 'Travellers')}</span><span class="row" style="gap:4px"><button class="mini" id="paxm">−</button><b class="paxn">${d.pax}</b><button class="mini" id="paxp">+</button></span></div>
+    <div class="bstyles">${ests.map((e, i) => { const fit = max ? e.total <= max : null; return `<button class="bsty${d.style === i + 1 ? ' on' : ''}${fit === false ? ' ko' : ''}" data-sty="${i + 1}"><small>${'€'.repeat(i + 1)} ${B.STYLE[i + 1].name}</small><strong>${B.money(e.total)}</strong><small>${fit == null ? B.money(e.pp) + BL(' / pers.', ' pp') : fit ? BL('✓ dans le budget', '✓ fits') : BL('hors budget', 'over budget')}</small></button>`; }).join('')}</div>
+    <p class="note">${h ? BL('Vols aller-retour depuis ', 'Return flights from ') + esc(h.name) + BL(' compris.', ' included.') : BL('Ajoutez votre ville de départ pour compter les vols.', 'Add your departure city to include flights.')}</p></div>`;
+}
+function wirePlanBudget(redraw) {
+  const d = tripDef(), sb = $('#sb');
+  sb.querySelector('#bmax').onchange = e => { setDef('budget', Math.max(0, Math.round(+e.target.value || 0)) || ''); redraw(); };
+  sb.querySelector('#bhome').onchange = e => { S.home = e.target.value.trim(); save(); redraw(); };
+  sb.querySelector('#paxm').onclick = () => { setDef('pax', Math.max(1, d.pax - 1)); redraw(); };
+  sb.querySelector('#paxp').onclick = () => { setDef('pax', Math.min(20, d.pax + 1)); redraw(); };
+  sb.querySelectorAll('[data-sty]').forEach(b => b.onclick = () => { setDef('style', +b.dataset.sty); redraw(); });
+}
 const tcImg = names => { const ims = names.map(n => imgOf(WL + ':' + n)).filter(Boolean).slice(0, 3); return `<div class="tcimg">${ims.length ? ims.map(u => `<i style="background-image:url(&quot;${esc(u)}&quot;)"></i>`).join('') : '<i></i>'}</div>`; };
 function tripsSheet() {
   sheetCtx = { kind: 'trips' }; setTab('trips', true);
@@ -731,7 +805,7 @@ function tripsSheet() {
   openSheet('Voyages', 'Vos projets et des idées de parcours', `
     <div class="row"><button class="btn pri" id="nt">+ Créer un voyage</button><button class="btn pri" id="cp">Plan selon un pays</button><button class="btn" id="imp">Importer d'un ami</button></div>
     <h4>Mes voyages</h4>
-    ${S.trips.length ? S.trips.map((t, i) => `<div class="card tc" data-t="${i}" role="button">${tcImg(t.stops.map(x => x.name))}<h3>${esc(t.name)}</h3><p>${t.stops.map(s => esc(s.name)).join(' → ') || 'Aucune étape'}${t.start ? ' · départ ' + fmtDate(t.start) : ''}</p></div>`).join('') : '<p class="note">Pas encore de voyage. Créez-en un, ou partez d\'une idée ci-dessous.</p>'}
+    ${S.trips.length ? S.trips.map((t, i) => `<div class="card tc" data-t="${i}" role="button">${tcImg(t.stops.map(x => x.name))}<h3>${esc(t.name)}</h3><p>${t.stops.map(s => esc(s.name)).join(' → ') || 'Aucune étape'}${t.start ? ' · départ ' + fmtDate(t.start) : ''}</p>${budgetLine(t)}</div>`).join('') : '<p class="note">Pas encore de voyage. Créez-en un, ou partez d\'une idée ci-dessous.</p>'}
     <h4>Idées de voyages</h4>
     ${window.TRIPS.map((t, i) => `<div class="card tc" data-s="${i}" role="button">${tcImg(t[2].map(x => x[0]))}<h3>${esc(t[0])}</h3><p>${esc(t[1])}</p><p>${t[2].map(s => esc(s[0]) + ' ' + s[3] + ' n.').join(' → ')}</p></div>`).join('')}`, 'full');
   $('#nt').onclick = () => openTrip(newTrip());
@@ -744,7 +818,9 @@ function previewIdea(t) {
   const stops = t[2].map(s => ({ name: s[0], lat: s[1], lon: s[2], nights: s[3] }));
   drawTrip(stops);
   openSheet(t[0], t[1], `<ol class="stops">${stops.map((s, i) => `<li><span class="n">${esc(s.name)}<small>${s.nights} nuit${s.nights > 1 ? 's' : ''}</small></span><button class="btn sm" data-o="${i}">Voir</button></li>`).join('')}</ol>
+    ${planBudget(stops)}
     <div class="row"><button class="btn pri" id="use">Ajouter à mes voyages</button><button class="btn" id="bk">Retour</button></div>`, 'half');
+  wirePlanBudget(() => { const y = $('#sb').scrollTop; previewIdea(t); $('#sb').scrollTop = y; });
   $('#use').onclick = () => { const n = newTrip(t[0]); stops.forEach(s => n.stops.push({ id: uid(), name: s.name, country: '', iso: nearestCity(s.lat, s.lon, 60)?.iso || null, lat: s.lat, lon: s.lon, nights: s.nights, places: [] })); save(); openTrip(n); };
   $('#bk').onclick = tripsSheet;
   $('#sb').querySelectorAll('[data-o]').forEach(b => b.onclick = () => { const s = stops[+b.dataset.o]; const c = nearestCity(s.lat, s.lon, 25); openCity(c ? c : { id: 'pt|' + s.name, name: s.name, country: '', lat: s.lat, lon: s.lon, pop: 1e6 }); });
@@ -775,11 +851,11 @@ function countryPlan(p, days = 7, pace = 3) {
   openSheet('Voyage : ' + p.n, 'Plan proposé selon la durée et le rythme', `
     <h4>Durée</h4><div class="chips">${[4, 7, 10, 14, 21].map(d => `<button class="chip" data-d="${d}" aria-pressed="${d === days}">${d} jours</button>`).join('')}</div>
     <h4>Rythme</h4><div class="chips">${[[4, 'Tranquille'], [3, 'Normal'], [2, 'Soutenu']].map(([v, l]) => `<button class="chip" data-pc="${v}" aria-pressed="${v === pace}">${l}</button>`).join('')}</div>
-    ${stops.length ? `<div class="card"><h3>${esc(plan[0])}</h3><p>${esc(plan[1])}</p><ol class="stops">${stops.map(s => `<li><span class="n">${esc(s[0])}<small>${s[3]} nuit${s[3] > 1 ? 's' : ''}</small></span></li>`).join('')}</ol><div class="row"><button class="btn pri" id="see">Voir et ajouter</button></div></div>` : '<p class="note">Pas assez de villes dans la base pour ce pays. Créez le voyage à la main via la recherche.</p>'}
+    ${stops.length ? `<div class="card"><h3>${esc(plan[0])}</h3><p>${esc(plan[1])}</p><ol class="stops">${stops.map(s => `<li><span class="n">${esc(s[0])}<small>${s[3]} nuit${s[3] > 1 ? 's' : ''}</small></span></li>`).join('')}</ol>${planBudget(stops.map(s => ({ name: s[0], lat: s[1], lon: s[2], nights: s[3] })))}<div class="row"><button class="btn pri" id="see">Voir et ajouter</button></div></div>` : '<p class="note">Pas assez de villes dans la base pour ce pays. Créez le voyage à la main via la recherche.</p>'}
     ${ideas.length ? '<h4>Idées de voyages dans ce pays</h4>' + ideas.map((t, i) => `<div class="card" data-id="${i}" role="button"><h3>${esc(t[0])}</h3><p>${esc(t[1])}</p></div>`).join('') : ''}
     <p class="note">Étapes choisies parmi les grandes villes et les incontournables du pays, espacées d'au moins 70 km et reliées dans l'ordre le plus court. Tout reste modifiable ensuite.</p>
     <button class="btn" id="bk">Retour</button>`, 'full');
-  if (stops.length) { drawTrip(stops.map(s => ({ name: s[0], lat: s[1], lon: s[2] }))); $('#see').onclick = () => previewIdea(plan); }
+  if (stops.length) { drawTrip(stops.map(s => ({ name: s[0], lat: s[1], lon: s[2] }))); $('#see').onclick = () => previewIdea(plan); wirePlanBudget(() => { const y = $('#sb').scrollTop; countryPlan(p, days, pace); $('#sb').scrollTop = y; }); }
   $('#sb').querySelectorAll('[data-d]').forEach(b => b.onclick = () => countryPlan(p, +b.dataset.d, pace));
   $('#sb').querySelectorAll('[data-pc]').forEach(b => b.onclick = () => countryPlan(p, days, +b.dataset.pc));
   $('#sb').querySelectorAll('[data-id]').forEach(b => b.onclick = () => previewIdea(ideas[+b.dataset.id]));
@@ -789,7 +865,7 @@ function openTrip(t) {
   sheetCtx = { kind: 'trip', t }; setTab('trips', true);
   const miss = t.stops.map(s => WL + ':' + s.name).filter(k => !(k in IMG)); if (miss.length) wikiImages(miss, 640).then(n => { if (n && sheetCtx?.t === t) openTrip(t); });
   drawTrip(t.stops);
-  const total = t.stops.reduce((a, s) => a + (+s.nights || 0), 0);
+  const total = t.stops.reduce((a, s) => a + (+s.nights || 0), 0), est = t.stops.length ? estTrip(t.stops, t) : null;
   let day = 0;
   const end = t.start && total ? (() => { const [y, m, d] = t.start.split('-').map(Number); const e = new Date(y, m - 1, d + total); return fmtDate(e.getFullYear() + '-' + String(e.getMonth() + 1).padStart(2, '0') + '-' + String(e.getDate()).padStart(2, '0')); })() : '';
   openSheet(t.name, `${t.stops.length} étape${t.stops.length > 1 ? 's' : ''} · ${total} nuit${total > 1 ? 's' : ''}${end ? ' · retour ' + end : ''}`, `
@@ -797,12 +873,15 @@ function openTrip(t) {
     <label class="field">Date de départ<input id="td" type="date" value="${esc(t.start)}"></label>
     <h4>Étapes</h4>
     ${t.stops.length ? `<ol class="tl">${t.stops.map((s, i) => { const from = day; day += +s.nights || 0; const byDay = {}; s.places.forEach(p => (byDay[p.day || 0] ||= []).push(p)); const im = imgOf(WL + ':' + s.name); return `<li data-n="${i + 1}"><div class="tlimg" data-oc="${i}" role="button" ${im ? `style="background-image:linear-gradient(180deg,#0000 50%,#0007),url(&quot;${esc(im)}&quot;)"` : ''}><span>${esc(s.name)}</span></div><div class="tlb">
-      <div class="row"><small>Jours ${from + 1} à ${Math.max(from + 1, day)} · ${s.places.length} lieu${s.places.length > 1 ? 'x' : ''}</small><span class="row" style="gap:4px"><button class="mini" data-m="${i}" aria-label="Moins une nuit">−</button><b style="width:44px;text-align:center;font-size:13px">${s.nights} nuit${s.nights > 1 ? 's' : ''}</b><button class="mini" data-p="${i}" aria-label="Plus une nuit">+</button><button class="mini" data-u="${i}" aria-label="Monter">↑</button><button class="mini" data-x="${i}" aria-label="Supprimer">×</button></span></div>
+      <div class="row"><span class="tlh"><small>Jours ${from + 1} à ${Math.max(from + 1, day)} · ${s.places.length} lieu${s.places.length > 1 ? 'x' : ''}</small><small class="sc" data-notr>≈ ${B.money(est.perStop[i])}</small></span><span class="row" style="gap:4px"><button class="mini" data-m="${i}" aria-label="Moins une nuit">−</button><b style="width:44px;text-align:center;font-size:13px">${s.nights} nuit${s.nights > 1 ? 's' : ''}</b><button class="mini" data-p="${i}" aria-label="Plus une nuit">+</button><button class="mini" data-u="${i}" aria-label="Monter">↑</button><button class="mini" data-x="${i}" aria-label="Supprimer">×</button></span></div>
       ${Object.keys(byDay).sort((a, b) => a - b).map(dk => `${+dk ? `<div class="dayh"><b>Jour ${dk}</b></div>` : ''}${byDay[dk].map(p => `<div class="tlp"><span>${p.kind === 'res' ? 'Repas : ' : p.kind === 'hot' ? 'Nuit : ' : ''}${esc(p.name)}</span><button class="mini" data-rp="${i}:${esc(p.id)}" aria-label="Retirer">×</button></div>`).join('')}`).join('')}</div></li>`; }).join('')}</ol>` : '<p class="note">Ajoutez une première étape.</p>'}
     <div class="row"><button class="btn pri" id="as">+ Ajouter une étape</button></div>
+    <h4>Budget</h4>
+    ${budgetCard(t)}
     <h4>Partager avec les amis</h4>
     <p class="note">Envoyez le code du voyage : vos amis l'importent dans leur appli via « Importer d'un ami ».</p>
     <div class="row"><button class="btn" id="sh">Partager</button><button class="btn" id="cp">Copier le code</button><button class="btn" id="del" style="color:var(--stamp)">Supprimer</button><button class="btn" id="bk">Retour</button></div>`, 'full');
+  wireBudget(t, () => { const y = $('#sb').scrollTop; openTrip(t); $('#sb').scrollTop = y; });
   $('#tn').onchange = e => { t.name = e.target.value.trim() || 'Voyage'; save(); $('#st').textContent = t.name; };
   $('#td').onchange = e => { t.start = e.target.value; save(); openTrip(t); };
   const q = (a, f) => $('#sb').querySelectorAll('[data-' + a + ']').forEach(b => b.onclick = ev => { ev.stopPropagation(); f(b.dataset[a]); save(); openTrip(t); });
@@ -813,7 +892,7 @@ function openTrip(t) {
   q('rp', v => { const [i, ...id] = v.split(':'); const s = t.stops[+i]; s.places = s.places.filter(p => p.id !== id.join(':')); });
   $('#sb').querySelectorAll('[data-oc]').forEach(b => b.onclick = () => { const s = t.stops[+b.dataset.oc]; const c = nearestCity(s.lat, s.lon, 25); openCity(c && c.d < 25 ? c : { id: 'pt|' + s.name, name: s.name, country: s.country, iso: s.iso, lat: s.lat, lon: s.lon, pop: 1e6 }); });
   $('#as').onclick = () => { addStopFor = t; sheet.classList.replace('full', 'half'); $('#q').focus(); toast('Cherchez une ville à ajouter'); };
-  const code = () => 'CARNET:' + btoa(unescape(encodeURIComponent(JSON.stringify({ n: t.name, d: t.start, s: t.stops.map(s => [s.name, s.lat, s.lon, s.nights, s.iso, s.places.map(p => [p.name, p.lat, p.lon, p.kind, p.type, p.day])]) }))));
+  const code = () => 'CARNET:' + btoa(unescape(encodeURIComponent(JSON.stringify({ n: t.name, d: t.start, p: t.pax, y: t.style, b: t.budget, s: t.stops.map(s => [s.name, s.lat, s.lon, s.nights, s.iso, s.places.map(p => [p.name, p.lat, p.lon, p.kind, p.type, p.day])]) }))));
   const txt = () => `${t.name}${t.start ? ' (départ ' + fmtDate(t.start) + ')' : ''}\n` + t.stops.map((s, i) => `${i + 1}. ${s.name}, ${s.nights} nuit(s)` + s.places.map(p => `\n   - ${p.name}`).join('')).join('\n') + '\n\nCode à importer dans Carnet de route :\n' + code();
   $('#cp').onclick = async () => { try { await navigator.clipboard.writeText(code()); toast('Code copié'); } catch (e) { toast('Copie refusée'); } };
   $('#sh').onclick = async () => { try { if (navigator.share) await navigator.share({ title: t.name, text: txt() }); else { await navigator.clipboard.writeText(txt()); toast('Texte copié'); } } catch (e) {} };
@@ -827,7 +906,7 @@ function importSheet() {
     try {
       const m = $('#code').value.match(/CARNET:([A-Za-z0-9+/=]+)/);
       const o = JSON.parse(decodeURIComponent(escape(atob(m[1]))));
-      const t = { id: uid(), name: String(o.n || 'Voyage importé'), start: /^\d{4}-\d{2}-\d{2}$/.test(o.d) ? o.d : '', stops: (o.s || []).map(s => ({ id: uid(), name: String(s[0]), lat: +s[1], lon: +s[2], nights: +s[3] || 0, iso: s[4] ? String(s[4]) : null, country: '', places: (s[5] || []).map((p, j) => ({ id: 'imp' + uid() + j, name: String(p[0]), lat: +p[1], lon: +p[2], kind: p[3] === 'res' ? 'res' : 'mon', type: String(p[4] || ''), day: +p[5] || 0 })) })).filter(s => isFinite(s.lat) && isFinite(s.lon)) };
+      const t = { id: uid(), name: String(o.n || 'Voyage importé'), start: /^\d{4}-\d{2}-\d{2}$/.test(o.d) ? o.d : '', pax: Math.min(20, Math.max(1, +o.p || 2)), style: [1, 2, 3].includes(+o.y) ? +o.y : 2, budget: +o.b > 0 ? Math.round(+o.b) : '', stops: (o.s || []).map(s => ({ id: uid(), name: String(s[0]), lat: +s[1], lon: +s[2], nights: +s[3] || 0, iso: s[4] ? String(s[4]) : null, country: '', places: (s[5] || []).map((p, j) => ({ id: 'imp' + uid() + j, name: String(p[0]), lat: +p[1], lon: +p[2], kind: p[3] === 'res' ? 'res' : 'mon', type: String(p[4] || ''), day: +p[5] || 0 })) })).filter(s => isFinite(s.lat) && isFinite(s.lon)) };
       S.trips.unshift(t); save(); toast('Voyage importé'); openTrip(t);
     } catch (e) { toast('Code invalide'); }
   };
