@@ -17,7 +17,10 @@ button{cursor:pointer}
 #map{position:fixed;inset:0;bottom:calc(64px + env(safe-area-inset-bottom));background:var(--water);z-index:0}
 .leaflet-container{font:inherit;background:var(--water)}
 .leaflet-control-attribution{font-size:10px}
-:root[data-dark] .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.85) contrast(.9)}
+:root[data-dark] .leaflet-control-attribution{background:#0f1519cc;color:#97a7b2}:root[data-dark] .leaflet-control-attribution a{color:#3fb3c2}
+.leaflet-popup-content-wrapper,.leaflet-popup-tip{background:var(--bg);color:var(--ink);box-shadow:0 6px 24px #0003}.leaflet-popup-content{font-size:15px;line-height:1.45}.leaflet-popup-content a{color:var(--sea);font-weight:600}
+.leaflet-tooltip.clabel{background:var(--bg);color:var(--ink);border:0;border-radius:8px;padding:4px 8px;font:600 13px Outfit,system-ui;box-shadow:0 2px 8px #0003}.leaflet-tooltip.clabel::before{display:none}
+@media(min-width:760px){.top{right:auto;width:min(480px,100%)}}
 
 /* barre du haut */
 .top{position:fixed;z-index:500;left:0;right:0;top:0;padding:calc(env(safe-area-inset-top) + 10px) 12px 0;display:flex;gap:8px;pointer-events:none}

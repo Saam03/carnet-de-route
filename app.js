@@ -22,11 +22,17 @@ const FR = {London:'Londres',Barcelona:'Barcelone',Seville:'Séville',Lisbon:'Li
 /* ---------- carte ---------- */
 const dark = matchMedia('(prefers-color-scheme: dark)').matches;
 if (dark) document.documentElement.dataset.dark = '';
-const map = L.map('map', { zoomControl: false, worldCopyJump: true, minZoom: 2, preferCanvas: true }).setView([30, 10], 2);
-L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-  maxZoom: 19, subdomains: 'abcd',
-  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/">CARTO</a>'
-}).addTo(map);
+const map = L.map('map', { zoomControl: false, worldCopyJump: true, minZoom: 2, preferCanvas: true }).setView([38, 12], innerWidth > 900 ? 3 : 2);
+// Fond de carte vectoriel OpenFreeMap (gratuit, sans clé), repli sur les tuiles OpenStreetMap
+const OSM_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+const rasterFallback = () => L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: OSM_ATTR }).addTo(map);
+try {
+  if (!L.maplibreGL || !window.maplibregl || !maplibregl.supported || (maplibregl.supported && !maplibregl.supported())) throw 0;
+  const gl = L.maplibreGL({ style: 'https://tiles.openfreemap.org/styles/' + (dark ? 'dark' : 'liberty'), attribution: '<a href="https://openfreemap.org">OpenFreeMap</a> ' + OSM_ATTR }).addTo(map);
+  const m = gl.getMaplibreMap();
+  m.on('styledata', () => { try { m.getStyle().layers.forEach(l => { if (l.type === 'symbol' && l.layout && l.layout['text-field']) m.setLayoutProperty(l.id, 'text-field', ['coalesce', ['get', 'name:fr'], ['get', 'name:latin'], ['get', 'name']]); }); } catch (e) {} });
+  m.on('error', e => { if (/style|Failed to fetch/i.test(e?.error?.message || '') && !window._fb) { window._fb = 1; map.removeLayer(gl); rasterFallback(); } });
+} catch (e) { rasterFallback(); }
 const renderer = L.canvas({ padding: .3 });
 const cityLayer = L.layerGroup().addTo(map);
 const poiLayer = L.layerGroup().addTo(map);
@@ -38,7 +44,7 @@ const cityObj = r => ({ id: r[0] + '|' + r[2], name: FR[r[0]] || r[0], en: r[0],
 
 function countryStyle(f) {
   const v = visitedIsos().has(f.properties.iso);
-  return { renderer, weight: v ? 1.5 : .6, color: v ? '#ff5a3c' : '#0f6e7a', opacity: v ? .8 : .25, fillColor: '#ff5a3c', fillOpacity: v ? .18 : 0 };
+  return { renderer, weight: v ? 1.5 : 0, color: '#ff5a3c', opacity: v ? .7 : 0, fillColor: '#ff5a3c', fillOpacity: v ? .16 : .001 };
 }
 function visitedIsos() {
   const s = new Set();
@@ -66,17 +72,14 @@ function drawCities() {
     if (!b.contains([c.lat, c.lon]) && !b.contains([c.lat, c.lon + 360]) && !b.contains([c.lat, c.lon - 360])) continue;
     n++;
     const v = !!S.cities[c.id];
-    const m = L.circleMarker([c.lat, c.lon], { renderer, radius: v ? 7 : (c.cap || i < 40 ? 5 : 3.5), weight: 2, color: '#fff', fillColor: v ? '#ff5a3c' : '#0f6e7a', fillOpacity: 1 });
+    const m = L.circleMarker([c.lat, c.lon], { renderer, radius: v ? 7 : (c.cap || i < 40 ? 5 : 4), weight: 2, color: '#fff', fillColor: v ? '#ff5a3c' : '#0f6e7a', fillOpacity: .9 });
     m.on('click', () => { skipMapClick = true; openCity(c); });
-    if (labels < (z <= 3 ? 18 : 40) && (z >= 5 || c.cap || i < 60)) { m.bindTooltip(c.name, { permanent: true, direction: 'right', className: 'clabel', offset: [6, 0] }); labels++; }
+    m.bindTooltip(c.name, { direction: 'top', className: 'clabel', offset: [0, -6] });
     cityLayer.addLayer(m);
   }
   if (countryLayer) countryLayer.setStyle(countryStyle);
 }
 map.on('moveend', drawCities);
-const lblCss = document.createElement('style');
-lblCss.textContent = '.clabel{background:none;border:0;box-shadow:none;padding:0;font:600 12px Outfit,system-ui;color:' + (dark ? '#e8eef1' : '#13202b') + ';text-shadow:0 0 3px ' + (dark ? '#0f1519' : '#fff') + ',0 0 3px ' + (dark ? '#0f1519' : '#fff') + '}.clabel::before{display:none}';
-document.head.appendChild(lblCss);
 
 let mode = null, pickCb = null;
 map.on('click', e => {
