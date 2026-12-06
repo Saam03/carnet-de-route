@@ -297,7 +297,7 @@ function openCity(c, tab = 'mon') {
   map.flyTo([c.lat, c.lon], Math.max(map.getZoom(), c.point ? map.getZoom() : 13), { duration: .8 });
   setTab('map', true);
   renderCity();
-  loadMons(); loadList('res').then(() => { if (sheetCtx?.c === c && !sheetCtx.L.hot.items && sheetCtx.L.hot.state !== 'loading') loadList('hot'); });
+  loadMons(); loadList('res');
   if (!c.point) { const k = 'fr:' + c.name; wikiImages([k], 900).then(() => { if (sheetCtx?.c === c) { const h = $('#hero'); if (h && imgOf(k)) { h.style.backgroundImage = `url("${imgOf(k)}")`; h.classList.add('photo'); } } }); }
 }
 const inR = (x, l) => (l.items || []).filter(r => km(x.ref.lat, x.ref.lon, r.lat, r.lon) * 1000 <= l.radius).length;
@@ -435,7 +435,7 @@ function renderList(k) {
     </div>
     <div class="chips">${C.budgets.map(([b, t]) => `<button class="chip" data-b="${b}" aria-pressed="${l.budgets.has(b)}">${t}</button>`).join('')}</div>
     ${k === 'hot' ? `<a class="extl" href="https://www.booking.com/searchresults.fr.html?ss=${encodeURIComponent(x.c.name)}" target="_blank" rel="noopener">${ICO.bed}<span>Voir prix et disponibilités sur Booking</span>${ICO.ext}</a><a class="extl" href="https://www.airbnb.fr/s/${encodeURIComponent(x.c.name)}/homes" target="_blank" rel="noopener">${ICO.bed}<span>Logements sur Airbnb</span>${ICO.ext}</a>` : ''}
-    ${l.state === 'loading' ? skel(5, C.wait + ' (jusqu\'à 30 secondes, les serveurs OpenStreetMap sont très demandés)') : l.state === 'err' ? errMsg : ''}
+    ${l.state === 'loading' ? skel(5, C.wait + ' (10 à 60 secondes la première fois : les serveurs publics OpenStreetMap sont très demandés. Ensuite c\'est gardé en mémoire 7 jours)') : l.state === 'err' ? errMsg : ''}
     ${l.state === 'ok' ? `<p class="note">${list.length} ${C.word}${list.length > 1 ? 's' : ''} à moins de ${fmtD(l.radius / 1000)} ${x.ref.label}${list.length > 200 ? ' · 200 premiers' : ''}</p>` : ''}
     <ul class="list">${shown.map(r => { const im = imgOf(r.wiki); return `<li class="item" data-i="${esc(r.id)}">${im ? `<div class="th" style="background-image:url(&quot;${esc(im)}&quot;)"></div>` : `<div class="av ${kindCls(r.kind)}">${kindIcon(r.kind)}</div>`}<div><h3>${esc(r.name)}</h3><p>${esc(C.sub(r))}</p><p class="sub2"><span class="dist">${fmtD(r.d)}</span><button class="pbtn" data-p="${esc(r.id)}" aria-label="Budget, toucher pour corriger">${price(budgetOf(r))}</button></p></div><div class="meta row">${addBtn(r)}${placeTick(r)}</div></li>`; }).join('')}</ul>
     ${l.state === 'ok' && !list.length ? '<p class="empty">Rien avec ces filtres. Élargissez le rayon.</p>' : ''}
@@ -457,7 +457,7 @@ function renderList(k) {
 async function loadGo() {
   const x = sheetCtx; x.go = { state: 'loading' }; renderPane();
   const { lat, lon } = x.c;
-  const q = `[out:json][timeout:30];(nwr["aeroway"="aerodrome"]["iata"](around:90000,${lat},${lon});nwr["railway"="station"]["name"](around:6000,${lat},${lon});nwr["amenity"="bus_station"]["name"](around:6000,${lat},${lon}););out center tags 300;`;
+  const q = `[out:json][timeout:30];(nwr["aeroway"="aerodrome"]["iata"](around:60000,${lat},${lon});nwr["railway"="station"]["name"](around:6000,${lat},${lon});nwr["amenity"="bus_station"]["name"](around:6000,${lat},${lon}););out center tags 300;`;
   try {
     const d = await overpass(q);
     if (sheetCtx !== x) return;
