@@ -105,7 +105,7 @@ const stopSpin = () => { spinning = false; };
 ['mousedown', 'touchstart', 'wheel'].forEach(ev => map.getCanvasContainer().addEventListener(ev, stopSpin, { passive: true }));
 function spin() { if (!spinning || map.getZoom() > 3.5) return; const c = map.getCenter(); c.lng -= 6; map.easeTo({ center: c, duration: 1000, easing: n => n }); }
 map.on('moveend', () => { if (spinning) spin(); });
-map.on('load', () => spin());
+map.on('load', () => { spin(); document.querySelectorAll('.maplibregl-compact-show').forEach(e => e.classList.remove('maplibregl-compact-show')); });
 
 function refreshAll() {
   if (!ready || !COUNTRIES) return;
@@ -629,6 +629,12 @@ async function hereSheet() {
   });
 }
 
+function showRoute() {
+  const vs = Object.values(S.cities); if (!vs.length) return;
+  sheet.classList.replace('full', 'half'); spinning = false;
+  const b = vs.reduce((a, c) => [Math.min(a[0], c.lon), Math.min(a[1], c.lat), Math.max(a[2], c.lon), Math.max(a[3], c.lat)], [180, 90, -180, -90]);
+  fitBox([b[0] - 3, b[1] - 3, b[2] + 3, b[3] + 3], 6);
+}
 function visitedSheet() {
   sheetCtx = { kind: 'visited' }; setTab('visited', true);
   const cs = Object.entries(S.cities).sort((a, b) => (b[1].date || '').localeCompare(a[1].date || ''));
@@ -636,10 +642,11 @@ function visitedSheet() {
   const isos = visitedIsos();
   openSheet('Mes tampons', 'Les lieux où vous êtes allé', `
     <div class="stats"><div><b>${isos.size}</b><span>pays</span></div><div><b>${cs.length}</b><span>villes</span></div><div><b>${ps.length}</b><span>lieux</span></div></div>
-    <button class="btn pri" id="here" style="width:100%;justify-content:center;margin-top:10px">Je suis ici : marquer un lieu</button>
+    <div class="row" style="margin-top:10px"><button class="btn pri" id="here" style="flex:1;justify-content:center">Je suis ici : marquer un lieu</button>${cs.length > 1 ? '<button class="btn" id="myroute">Voir mon parcours</button>' : ''}</div>
     <h4>Villes</h4>${cs.length ? `<ul class="list">${cs.map(([id, c]) => `<li class="item" data-go="${esc(id)}"><div class="ic star">${esc(c.name[0])}</div><div><h3>${esc(c.name)}</h3><p>${esc(c.country || '')} · ${fmtDate(c.date)}</p></div><div class="meta"><button class="tick on" data-rc="${esc(id)}" aria-label="Retirer">✓</button></div></li>`).join('')}</ul>` : '<p class="note">Aucune ville pour l\'instant. Ouvrez une ville sur la carte ou utilisez « Je suis ici ».</p>'}
     <h4>Lieux</h4>${ps.length ? `<ul class="list">${ps.map(([id, p]) => `<li class="item" data-gp="${esc(id)}"><div class="ic">${p.kind === 'res' ? 'R' : p.kind === 'hot' ? 'H' : 'M'}</div><div><h3>${esc(p.name)}</h3><p>${esc([p.type, p.city].filter(Boolean).join(' · '))} · ${fmtDate(p.date)}</p></div><div class="meta"><button class="tick on" data-rp="${esc(id)}" aria-label="Retirer">✓</button></div></li>`).join('')}</ul>` : '<p class="note">Aucun lieu coché.</p>'}`, 'full');
   $('#here').onclick = hereSheet;
+  if ($('#myroute')) $('#myroute').onclick = showRoute;
   $('#sb').querySelectorAll('[data-rc]').forEach(b => b.onclick = ev => { ev.stopPropagation(); delete S.cities[b.dataset.rc]; save(); drawCities(); visitedSheet(); });
   $('#sb').querySelectorAll('[data-rp]').forEach(b => b.onclick = ev => { ev.stopPropagation(); delete S.places[b.dataset.rp]; save(); visitedSheet(); });
   $('#sb').querySelectorAll('[data-go]').forEach(li => li.onclick = () => { const c = S.cities[li.dataset.go]; const full = CITIES.find(k => k.id === li.dataset.go); openCity(full || { ...c, id: li.dataset.go }); });
@@ -829,6 +836,7 @@ $('#q').addEventListener('input', e => { clearTimeout(searchT); clearTimeout(rem
 $('#q').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); search(e.target.value, true); } });
 $('#q').addEventListener('blur', () => setTimeout(() => res.classList.remove('on'), 250));
 async function search(v, remote) {
+  if (remote && (document.activeElement !== $('#q') || $('#q').value !== v)) return;
   const n = norm(v);
   if (n.length < 2) { res.classList.remove('on'); return; }
   const loc = [];
@@ -848,6 +856,7 @@ async function search(v, remote) {
   }
 }
 function choose(it) {
+  clearTimeout(remoteT); clearTimeout(searchT);
   $('#q').value = ''; $('#q').blur(); res.classList.remove('on');
   let c;
   if (it.k === 'country') { const f = COUNTRIES.features.find(f => f.properties.n === it.name); spinning = false; if (planCountry) { planCountry = false; return countryPlan(f.properties); } return openCountry(f.properties); }
