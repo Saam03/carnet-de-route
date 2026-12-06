@@ -1,5 +1,5 @@
-const V='carnet-v5';
-const SHELL=['./','index.html','style.css?v=5','app.js?v=5','curated.js?v=5','data/countries.json','data/cities.json','manifest.webmanifest','icons/icon-192.png'];
+const V='carnet-v6';
+const SHELL=['./','index.html','style.css?v=6','app.js?v=6','curated.js?v=6','data/countries.json','data/cities.json','manifest.webmanifest','icons/icon-192.png'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(V).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting()))});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==V).map(x=>caches.delete(x)))).then(()=>self.clients.claim()))});
 self.addEventListener('fetch',e=>{

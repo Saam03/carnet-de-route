@@ -161,7 +161,7 @@ async function wikiImages(keys, size = 480) { // keys : ["fr:Tour Eiffel", ...]
   try { localStorage.setItem('img-v1', JSON.stringify(IMG)); } catch (e) {}
   return got;
 }
-const imgOf = k => (k && IMG[k] && /^https:\/\/upload\.wikimedia\.org\/|^https:\/\/thumb\.wikimedia\.org\//.test(IMG[k])) ? IMG[k] : '';
+const imgOf = k => (k && IMG[k] && /^https:\/\/(upload|thumb)\.wikimedia\.org\/|^https:\/\/commons\.wikimedia\.org\/wiki\/Special:FilePath\//.test(IMG[k])) ? IMG[k] : '';
 const flag = iso => iso && /^[A-Z]{2}$/.test(iso) ? String.fromCodePoint(...[...iso].map(c => 127397 + c.charCodeAt(0))) + ' ' : '';
 
 const pname = t => t['name:fr'] || t.name;
@@ -185,7 +185,33 @@ async function wikiNear(lg, lat, lon, r) {
     return { id: 'wp:' + lg + p.pageid, name: p.title, type: desc ? desc[0].toUpperCase() + desc.slice(1) : 'Lieu', lat: p.lat, lon: p.lon, wiki: wk, views, score: Math.log10(views + 10) + (i.thumbnail ? .6 : 0), desc };
   }).filter(m => !NOTSIGHT.test(m.desc + ' ' + m.name) && !/^(Liste|List of)/.test(m.name));
 }
+// Source principale : Wikidata (classement par notoriété = nombre de langues où le lieu a un article)
+const SIGHT = /monument|musée|église|basilique|cathédrale|chapelle|temple|mosquée|synagogue|sanctuaire|monastère|abbaye|couvent|palais|château|forteresse|fort\b|citadelle|fontaine|place|pont|tour|site archéologique|ruine|parc|jardin|colline|stade|amphithéâtre|arc |arc de|colonne|obélisque|théâtre|opéra|mausolée|mémorial|statue|sculpture|bâtiment|édifice|gratte-ciel|attraction|zoo|aquarium|plage|belvédère|point de vue|porte de ville|porte|marché|bazar|villa|forum|thermes|cirque|catacombe|cimetière|phare|île|lac|montagne|sommet|cascade|grotte|quartier historique|centre historique|rue commerçante|promenade|galerie d'art|bien culturel|patrimoine mondial|lieu de culte|tombe|pyramide|mur|rempart|canal|port|tour d'observation|mirador|jardin botanique|domaine|manoir|hôtel particulier/i;
+const NOSIGHT = /État historique|pays|commune|capitale|ville|municipalité|province|région|traité|guerre|bataille|événement|organisation|université|école|lycée|métro|gare|station|ligne de|réseau|entreprise|club|équipe|diocèse|archidiocèse|paroisse|ordre religieux|fresque|peinture|tableau|incendie|période|subdivision|circonscription|arrondissement|district|hôpital|ambassade|aéroport|autoroute|route|rue$|avenue|boulevard/i;
+async function wikidataNear(lat, lon, r) {
+  const sp = q => fetch('https://query.wikidata.org/sparql?format=json&query=' + encodeURIComponent(q)).then(x => { if (!x.ok) throw new Error('HTTP ' + x.status); return x.json(); });
+  const a = await sp(`SELECT ?item ?sl ?loc WHERE { SERVICE wikibase:around { ?item wdt:P625 ?loc . bd:serviceParam wikibase:center "Point(${lon} ${lat})"^^geo:wktLiteral . bd:serviceParam wikibase:radius "${(r / 1000).toFixed(1)}" . } ?item wikibase:sitelinks ?sl . FILTER(?sl > 2) } ORDER BY DESC(?sl) LIMIT 400`);
+  const rows = a.results.bindings; if (!rows.length) return [];
+  const ids = [...new Set(rows.map(b => 'wd:' + b.item.value.split('/').pop()))];
+  const det = {};
+  for (let i = 0; i < ids.length; i += 200) {
+    const b = await sp(`SELECT ?item (SAMPLE(?l) AS ?label) (SAMPLE(?le) AS ?labelEn) (SAMPLE(?d) AS ?desc) (SAMPLE(?img) AS ?pic) (SAMPLE(?ft) AS ?fr) (SAMPLE(?et) AS ?en) (GROUP_CONCAT(DISTINCT ?tl; separator="|") AS ?types) WHERE { VALUES ?item { ${ids.slice(i, i + 200).join(' ')} } OPTIONAL { ?item rdfs:label ?l FILTER(lang(?l)="fr") } OPTIONAL { ?item rdfs:label ?le FILTER(lang(?le)="en") } OPTIONAL { ?item schema:description ?d FILTER(lang(?d)="fr") } OPTIONAL { ?item wdt:P18 ?img } OPTIONAL { ?s schema:about ?item ; schema:isPartOf <https://fr.wikipedia.org/> ; schema:name ?ft } OPTIONAL { ?s2 schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> ; schema:name ?et } OPTIONAL { ?item wdt:P31 ?ty . ?ty rdfs:label ?tl FILTER(lang(?tl)="fr") } } GROUP BY ?item`);
+    b.results.bindings.forEach(x => { det[x.item.value] = x; });
+  }
+  const seen = new Set();
+  return rows.map(x => {
+    if (seen.has(x.item.value)) return null; seen.add(x.item.value);
+    const d = det[x.item.value] || {}, types = d.types?.value || '', name = d.label?.value || d.labelEn?.value;
+    if (!name || !SIGHT.test(types + ' ' + (d.desc?.value || '')) || NOSIGHT.test(types.split('|')[0] || '')) return null;
+    const m = (x.loc.value.match(/Point\(([-\d.]+) ([-\d.]+)\)/) || []); if (!m[1]) return null;
+    const wk = d.fr ? 'fr:' + d.fr.value : d.en ? 'en:' + d.en.value : null;
+    if (wk && d.pic) IMG[wk] = d.pic.value.replace(/^http:/, 'https:') + '?width=480';
+    const ty = (types.split('|').find(t => SIGHT.test(t)) || types.split('|')[0] || 'Lieu');
+    return { id: 'wd:' + x.item.value.split('/').pop(), name: name[0].toUpperCase() + name.slice(1), type: ty[0].toUpperCase() + ty.slice(1), lat: +m[2], lon: +m[1], wiki: wk, score: +x.sl.value, desc: d.desc?.value || '' };
+  }).filter(Boolean);
+}
 async function fetchMonuments(lat, lon, r) {
+  try { const w = await wikidataNear(lat, lon, r); if (w.length >= 5) { try { localStorage.setItem('img-v1', JSON.stringify(IMG)); } catch (e) {} return w; } } catch (e) {}
   let d = await wikiNear('fr', lat, lon, r).catch(() => []);
   if (d.length < 25) { const en = await wikiNear('en', lat, lon, r).catch(() => []); d = d.concat(en.filter(m => !d.some(k => km(k.lat, k.lon, m.lat, m.lon) < .08))); }
   try { localStorage.setItem('img-v1', JSON.stringify(IMG)); } catch (e) {}
@@ -363,7 +389,7 @@ const errMsg = '<p class="note">Les serveurs OpenStreetMap ne répondent pas pou
 function renderMons() {
   const x = sheetCtx, list = x.mons || [];
   const top = list.slice(0, 10), rest = list.slice(10);
-  const st = x.monState === 'loading' ? skel(list.length ? 2 : 4, 'Recherche des lieux à visiter (Wikipédia)…') : x.monState === 'err' ? errMsg : '';
+  const st = x.monState === 'loading' ? skel(list.length ? 2 : 4, 'Recherche des lieux à visiter…') : x.monState === 'err' ? errMsg : '';
   const card = m => { const im = imgOf(m.wiki); return `<article class="pc" data-i="${esc(m.id)}"><div class="pci${im ? '' : ' none'}" ${im ? `style="background-image:url(&quot;${esc(im)}&quot;)"` : ''}>${im ? '' : ICO.star}${m.star ? '<span class="badge">Incontournable</span>' : ''}</div><div class="pcb"><h3>${esc(m.name)}</h3><p>${esc(m.type)} · ${fmtD(km(x.c.lat, x.c.lon, m.lat, m.lon))}</p><div class="row">${addBtn(m)}${placeTick(m)}</div></div></article>`; };
   $('#pane').innerHTML = (top.length ? `<div class="rail">${top.map(card).join('')}</div>` : '') +
     (rest.length ? `<h4>${rest.length} autres lieux à voir</h4><ul class="list">${rest.map(m => { const im = imgOf(m.wiki); return `<li class="item" data-i="${esc(m.id)}"><div class="th${im ? '' : ' none'}" ${im ? `style="background-image:url(&quot;${esc(im)}&quot;)"` : ''}>${im ? '' : ICO.star}</div><div><h3>${esc(m.name)}</h3><p>${esc(m.type)} · ${fmtD(km(x.c.lat, x.c.lon, m.lat, m.lon))}</p></div><div class="meta row">${addBtn(m)}${placeTick(m)}</div></li>`; }).join('')}</ul>` : '') +
