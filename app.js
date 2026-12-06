@@ -29,6 +29,7 @@ const rasterFallback = () => L.tileLayer('https://tile.openstreetmap.org/{z}/{x}
 try {
   { const cv = document.createElement('canvas'); if (!L.maplibreGL || !window.maplibregl || !(cv.getContext('webgl2') || cv.getContext('webgl'))) throw 0; }
   const gl = L.maplibreGL({ style: 'https://tiles.openfreemap.org/styles/' + (dark ? 'dark' : 'liberty'), attribution: '<a href="https://openfreemap.org">OpenFreeMap</a> ' + OSM_ATTR }).addTo(map);
+  map.attributionControl.addAttribution('<a href="https://openfreemap.org">OpenFreeMap</a> ' + OSM_ATTR);
   const m = gl.getMaplibreMap();
   m.on('styledata', () => { try { m.getStyle().layers.forEach(l => { if (l.type === 'symbol' && l.layout && l.layout['text-field']) m.setLayoutProperty(l.id, 'text-field', ['coalesce', ['get', 'name:fr'], ['get', 'name:latin'], ['get', 'name']]); }); } catch (e) {} });
   m.on('error', e => { if (/style|Failed to fetch/i.test(e?.error?.message || '') && !window._fb) { window._fb = 1; map.removeLayer(gl); rasterFallback(); } });
@@ -113,12 +114,12 @@ $('#close').onclick = closeSheet;
 /* ---------- Overpass (données OpenStreetMap en direct) ---------- */
 // Les serveurs publics sont souvent saturés : on les interroge tous en même temps et on garde la première réponse valide.
 const OVERPASS = ['https://maps.mail.ru/osm/tools/overpass/api/interpreter', 'https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
-const inflight = {};
+const inflight = {}; let queue = Promise.resolve();
 async function overpass(q) {
   const ck = 'op:' + q;
   try { const c = JSON.parse(localStorage.getItem(ck)); if (c && Date.now() - c.t < 7 * 864e5) return c.d; } catch (e) {}
   if (inflight[q]) return inflight[q];
-  const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 45000);
+  let ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 90000);
   const one = async (url, i) => {
     if (i > 1) await new Promise(r => setTimeout(r, 1500)); // serveurs de secours un peu après
     const r = await fetch(url + '?data=' + encodeURIComponent(q), { signal: ctl.signal });
@@ -127,7 +128,9 @@ async function overpass(q) {
     if (!j.elements) throw new Error('vide');
     return j;
   };
-  inflight[q] = Promise.any(OVERPASS.map(one)).then(j => {
+  const attempt = async () => { let last; for (const wait of [0, 2500, 6000, 12000]) { if (wait) await new Promise(r => setTimeout(r, wait)); try { return await Promise.any(OVERPASS.map(one)); } catch (e) { last = e; } } throw last; };
+  const run = queue.then(attempt); queue = run.catch(() => {});
+  inflight[q] = run.then(j => {
     ctl.abort(); clearTimeout(tm);
     const d = j.elements.map(e => ({ id: e.type[0] + e.id, lat: e.lat ?? e.center?.lat, lon: e.lon ?? e.center?.lon, t: e.tags || {} })).filter(e => e.lat != null);
     try { localStorage.setItem(ck, JSON.stringify({ t: Date.now(), d })); } catch (e) { pruneCache(); }
@@ -165,13 +168,30 @@ const pname = t => t['name:fr'] || t.name;
 const TYPES = { attraction: 'Attraction', museum: 'Musée', viewpoint: 'Point de vue', gallery: 'Galerie', zoo: 'Zoo', theme_park: 'Parc', monument: 'Monument', castle: 'Château', memorial: 'Mémorial', ruins: 'Ruines', archaeological_site: 'Site archéologique', palace: 'Palais', fort: 'Fort', city_gate: 'Porte', church: 'Église', monastery: 'Monastère', cathedral: 'Cathédrale', place_of_worship: 'Lieu de culte', park: 'Parc', garden: 'Jardin', tower: 'Tour', lighthouse: 'Phare', bridge: 'Pont', beach: 'Plage', peak: 'Sommet', cave_entrance: 'Grotte', aquarium: 'Aquarium', manor: 'Manoir', building: 'Édifice' };
 function monType(t) { return TYPES[t.historic] || TYPES[t.tourism] || TYPES[t.building] || TYPES[t.amenity] || TYPES[t.leisure] || TYPES[t.man_made] || TYPES[t.natural] || (t.bridge ? 'Pont' : 'Lieu'); }
 function monScore(t) { let s = 0; if (t.wikipedia) s += 2; if (t.wikidata) s += 1; if (t.tourism === 'attraction') s += 2; if (t.tourism === 'museum') s += 1.5; if (t.heritage) s += 2; if (/castle|palace|cathedral|archaeological/.test(t.historic + t.building)) s += 1; if (t.tourism === 'viewpoint') s += .5; if (t['name:fr']) s += .5; return s; }
+// Lieux à voir : articles Wikipédia géolocalisés autour du point, classés par popularité (vues du mois)
+const NOTSIGHT = /station|métro|metro|gare |arrêt|rue |avenue|boulevard|quartier|arrondissement|commune|ville |district|école|lycée|collège|université|hôpital|clinique|entreprise|société|immeuble de bureaux|ambassade|banque|hôtel |restaurant|magasin|supermarché|cinéma|ministère|tribunal|siège|piscine|stade|terrain|cimetière militaire|street|neighbourhood|school|university|hospital|company|subway|railway station|road|ward|suburb|embassy|office building|bus /i;
+async function wikiNear(lg, lat, lon, r) {
+  const api = `https://${lg}.wikipedia.org/w/api.php?format=json&origin=*&action=query`;
+  const g = await fetch(`${api}&list=geosearch&gscoord=${lat}|${lon}&gsradius=${Math.min(10000, r)}&gslimit=200&gsnamespace=0`).then(r => r.json());
+  const pts = g.query?.geosearch || [];
+  const ids = pts.map(p => p.pageid), info = {};
+  const parts = []; for (let i = 0; i < ids.length; i += 50) parts.push(ids.slice(i, i + 50));
+  await Promise.all(parts.map(async part => {
+    const j = await fetch(`${api}&prop=pageimages|description|pageviews&piprop=thumbnail&pithumbsize=480&pvipdays=30&pageids=${part.join('|')}`).then(r => r.json());
+    Object.values(j.query?.pages || {}).forEach(p => { info[p.pageid] = p; });
+  }));
+  return pts.map(p => { const i = info[p.pageid] || {}; const views = Object.values(i.pageviews || {}).reduce((a, b) => a + (b || 0), 0); const desc = i.description || '';
+    const wk = lg + ':' + p.title; if (i.thumbnail?.source) IMG[wk] = i.thumbnail.source;
+    return { id: 'wp:' + lg + p.pageid, name: p.title, type: desc ? desc[0].toUpperCase() + desc.slice(1) : 'Lieu', lat: p.lat, lon: p.lon, wiki: wk, views, score: Math.log10(views + 10) + (i.thumbnail ? .6 : 0), desc };
+  }).filter(m => !NOTSIGHT.test(m.desc + ' ' + m.name) && !/^(Liste|List of)/.test(m.name));
+}
 async function fetchMonuments(lat, lon, r) {
-  const a = `(around:${r},${lat},${lon})`;
-  const q = `[out:json][timeout:30];(nwr["tourism"~"^(attraction|museum|viewpoint|gallery|zoo|theme_park|aquarium)$"]["name"]${a};nwr["historic"~"^(monument|castle|memorial|ruins|archaeological_site|palace|fort|city_gate|church|monastery|manor|tower|building)$"]["name"]["wikidata"]${a};nwr["amenity"="place_of_worship"]["name"]["wikidata"]${a};nwr["leisure"~"^(park|garden)$"]["name"]["wikidata"]${a};nwr["man_made"~"^(tower|lighthouse|bridge)$"]["name"]["wikidata"]${a};way["bridge"]["name"]["wikidata"]${a};nwr["natural"~"^(beach|peak|cave_entrance)$"]["name"]["wikidata"]${a};);out center tags 600;`;
-  const d = await overpass(q);
+  let d = await wikiNear('fr', lat, lon, r).catch(() => []);
+  if (d.length < 25) { const en = await wikiNear('en', lat, lon, r).catch(() => []); d = d.concat(en.filter(m => !d.some(k => km(k.lat, k.lon, m.lat, m.lon) < .08))); }
+  try { localStorage.setItem('img-v1', JSON.stringify(IMG)); } catch (e) {}
+  if (!d.length) throw new Error('vide');
   const seen = new Set();
-  return d.map(e => ({ id: e.id, name: pname(e.t), type: monType(e.t), lat: e.lat, lon: e.lon, score: monScore(e.t), wiki: e.t.wikipedia, web: e.t.website, hours: e.t.opening_hours }))
-    .sort((x, y) => y.score - x.score).filter(m => { const k = norm(m.name); if (!k || seen.has(k)) return false; seen.add(k); return true; });
+  return d.sort((x, y) => y.score - x.score).filter(m => { const k = norm(m.name); if (!k || seen.has(k)) return false; seen.add(k); return true; });
 }
 const CUIS = { italian:'Italien',pizza:'Pizza',french:'Français',burger:'Burgers',japanese:'Japonais',sushi:'Sushi',ramen:'Ramen',chinese:'Chinois',indian:'Indien',mexican:'Mexicain',thai:'Thaï',vietnamese:'Vietnamien',kebab:'Kebab',lebanese:'Libanais',greek:'Grec',spanish:'Espagnol',tapas:'Tapas',korean:'Coréen',american:'Américain',seafood:'Fruits de mer',fish:'Poisson',vegetarian:'Végétarien',vegan:'Vegan',coffee_shop:'Café',sandwich:'Sandwichs',regional:'Cuisine locale',asian:'Asiatique',turkish:'Turc',moroccan:'Marocain',african:'Africain',portuguese:'Portugais',steak_house:'Grill',bbq:'Barbecue',chicken:'Poulet',crepe:'Crêpes',bakery:'Boulangerie',ice_cream:'Glaces',breakfast:'Petit-déjeuner',brunch:'Brunch',international:'International',mediterranean:'Méditerranéen',middle_eastern:'Moyen-Orient',german:'Allemand',british:'Britannique',peruvian:'Péruvien',brazilian:'Brésilien',argentinian:'Argentin',ethiopian:'Éthiopien',falafel:'Falafel',noodle:'Nouilles',dumpling:'Raviolis',tea:'Thé',cake:'Pâtisserie',donut:'Donuts',fine_dining:'Gastronomique',georgian:'Géorgien',russian:'Russe',polish:'Polonais',austrian:'Autrichien',czech:'Tchèque',hungarian:'Hongrois',italian_pizza:'Pizza',hawaiian:'Hawaïen',poke:'Poké',bagel:'Bagels',hot_dog:'Hot-dogs',fish_and_chips:'Fish & chips',syrian:'Syrien',persian:'Persan',israeli:'Israélien',taiwanese:'Taïwanais',indonesian:'Indonésien',malaysian:'Malaisien',filipino:'Philippin',caribbean:'Caribéen',cuban:'Cubain',tex_mex:'Tex-Mex',creole:'Créole' };
 const KIND = { restaurant: 'Restaurant', fast_food: 'Street food', cafe: 'Café', bar: 'Bar', pub: 'Pub', food_court: 'Food court', ice_cream: 'Glacier', biergarten: 'Biergarten' };
@@ -199,7 +219,7 @@ function curatedNear(lat, lon) {
   for (const c of window.CURATED) { const d = km(lat, lon, c[1], c[2]); if (d < bd) { bd = d; best = c; } }
   return best;
 }
-function cityRadius(c) { return c.pop >= 5e6 ? 9000 : c.pop >= 1e6 ? 6000 : c.pop ? 4000 : 3000; }
+function cityRadius(c) { return c.pop >= 5e6 ? 10000 : c.pop >= 1e6 ? 7000 : c.pop ? 5000 : 3000; }
 function openCountry(p, ll) {
   const list = CITIES.filter(c => c.iso === p.iso).slice(0, 40);
   sheetCtx = { kind: 'country' };
@@ -298,7 +318,7 @@ async function loadMons() {
   try {
     const d = await fetchMonuments(x.c.lat, x.c.lon, x.c.point ? 2500 : cityRadius(x.c));
     if (sheetCtx !== x) return;
-    const extra = d.filter(m => !curL.some(k => km(k.lat, k.lon, m.lat, m.lon) < .15 || norm(k.name) === norm(m.name))).slice(0, 100);
+    const extra = d.filter(m => !curL.some(k => km(k.lat, k.lon, m.lat, m.lon) < .15 || norm(k.name) === norm(m.name))).slice(0, 120);
     x.mons = curL.concat(extra); x.monState = 'ok';
     wikiImages(x.mons.slice(0, 60).map(m => m.wiki)).then(() => { if (sheetCtx === x && x.tab === 'mon') renderPane(); });
   } catch (e) { if (sheetCtx !== x) return; x.monState = 'err'; }
@@ -343,7 +363,7 @@ const errMsg = '<p class="note">Les serveurs OpenStreetMap ne répondent pas pou
 function renderMons() {
   const x = sheetCtx, list = x.mons || [];
   const top = list.slice(0, 10), rest = list.slice(10);
-  const st = x.monState === 'loading' ? skel(list.length ? 2 : 4, 'Recherche des lieux à visiter…') : x.monState === 'err' ? errMsg : '';
+  const st = x.monState === 'loading' ? skel(list.length ? 2 : 4, 'Recherche des lieux à visiter (Wikipédia)…') : x.monState === 'err' ? errMsg : '';
   const card = m => { const im = imgOf(m.wiki); return `<article class="pc" data-i="${esc(m.id)}"><div class="pci${im ? '' : ' none'}" ${im ? `style="background-image:url(&quot;${esc(im)}&quot;)"` : ''}>${im ? '' : ICO.star}${m.star ? '<span class="badge">Incontournable</span>' : ''}</div><div class="pcb"><h3>${esc(m.name)}</h3><p>${esc(m.type)} · ${fmtD(km(x.c.lat, x.c.lon, m.lat, m.lon))}</p><div class="row">${addBtn(m)}${placeTick(m)}</div></div></article>`; };
   $('#pane').innerHTML = (top.length ? `<div class="rail">${top.map(card).join('')}</div>` : '') +
     (rest.length ? `<h4>${rest.length} autres lieux à voir</h4><ul class="list">${rest.map(m => { const im = imgOf(m.wiki); return `<li class="item" data-i="${esc(m.id)}"><div class="th${im ? '' : ' none'}" ${im ? `style="background-image:url(&quot;${esc(im)}&quot;)"` : ''}>${im ? '' : ICO.star}</div><div><h3>${esc(m.name)}</h3><p>${esc(m.type)} · ${fmtD(km(x.c.lat, x.c.lon, m.lat, m.lon))}</p></div><div class="meta row">${addBtn(m)}${placeTick(m)}</div></li>`; }).join('')}</ul>` : '') +
@@ -746,6 +766,6 @@ function setTab(t, silent) {
 }
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => { if (b.dataset.t === 'map') { sheet.className = 'sheet'; sheetCtx = null; poiLayer.clearLayers(); tripLayer.clearLayers(); setTab('map', true); } else setTab(b.dataset.t); });
 
-loadData().catch(() => toast('Chargement des données impossible'));
+(async () => { for (const w of [0, 1500, 4000]) { if (w) await new Promise(r => setTimeout(r, w)); try { await loadData(); return; } catch (e) {} } toast('Chargement des données impossible, rechargez la page'); })();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
