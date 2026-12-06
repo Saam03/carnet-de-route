@@ -631,9 +631,9 @@ async function hereSheet() {
 
 function showRoute() {
   const vs = Object.values(S.cities); if (!vs.length) return;
-  sheet.classList.replace('full', 'half'); spinning = false;
+  sheet.className = 'sheet'; sheetCtx = null; clearPois(); setTab('map', true); spinning = false;
   const b = vs.reduce((a, c) => [Math.min(a[0], c.lon), Math.min(a[1], c.lat), Math.max(a[2], c.lon), Math.max(a[3], c.lat)], [180, 90, -180, -90]);
-  fitBox([b[0] - 3, b[1] - 3, b[2] + 3, b[3] + 3], 6);
+  map.fitBounds([[b[0] - 3, b[1] - 3], [b[2] + 3, b[3] + 3]], { maxZoom: 6, duration: 2200, padding: { top: 130, left: 30, right: 30, bottom: 110 } });
 }
 function visitedSheet() {
   sheetCtx = { kind: 'visited' }; setTab('visited', true);
