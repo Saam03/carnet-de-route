@@ -19,17 +19,23 @@ const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch
 /* ---------- noms français ---------- */
 const FR = {London:'Londres',Barcelona:'Barcelone',Seville:'Séville',Lisbon:'Lisbonne',Vienna:'Vienne',Venice:'Venise',Athens:'Athènes',Cairo:'Le Caire',Dubai:'Dubaï','Mexico City':'Mexico',Marrakesh:'Marrakech',Fez:'Fès',Moscow:'Moscou',Beijing:'Pékin',Brussels:'Bruxelles',Geneva:'Genève',Copenhagen:'Copenhague',Warsaw:'Varsovie',Edinburgh:'Édimbourg',Seoul:'Séoul',Singapore:'Singapour',Algiers:'Alger','Cape Town':'Le Cap','Saint Petersburg':'Saint-Pétersbourg',Jerusalem:'Jérusalem',Havana:'La Havane',Montreal:'Montréal',Quebec:'Québec',Krakow:'Cracovie',Bucharest:'Bucarest','Ho Chi Minh City':'Hô Chi Minh-Ville',Beirut:'Beyrouth',Damascus:'Damas',Tehran:'Téhéran',Valencia:'Valence',Antwerp:'Anvers',Munich:'Munich',Cologne:'Cologne',Hamburg:'Hambourg',Naples:'Naples',Turin:'Turin',Genoa:'Gênes',Florence:'Florence',Milan:'Milan',Rome:'Rome',Prague:'Prague',Berlin:'Berlin',Istanbul:'Istanbul',Tokyo:'Tokyo',Kyoto:'Kyoto',Bangkok:'Bangkok',Casablanca:'Casablanca',Tunis:'Tunis',Dakar:'Dakar',Abidjan:'Abidjan',Kinshasa:'Kinshasa','New Delhi':'New Delhi',Delhi:'Delhi',Mumbai:'Bombay',Kolkata:'Calcutta',Athína:'Athènes',Lyon:'Lyon',Marseille:'Marseille',Nice:'Nice',Toulouse:'Toulouse',Bordeaux:'Bordeaux',Lille:'Lille',Nantes:'Nantes',Strasbourg:'Strasbourg',Zurich:'Zurich',Kiev:'Kiev',Kyiv:'Kiev',Belgrade:'Belgrade',Sofia:'Sofia',Budapest:'Budapest',Stockholm:'Stockholm',Oslo:'Oslo',Helsinki:'Helsinki',Dublin:'Dublin',Amsterdam:'Amsterdam',Madrid:'Madrid',Porto:'Porto',Granada:'Grenade',Córdoba:'Cordoue',Saint_Denis:'Saint-Denis'};
 
-/* ---------- carte : globe 3D de nuit (MapLibre GL) ---------- */
-const NIGHT = { ground: '#0b1016', land: '#141d24', light: '#ffe7c2', stamp: '#ff6b4a', sea: '#4cc9c0' };
+/* ---------- carte : vol 3D incliné (MapLibre GL) ---------- */
+const LANG = window.LANG || 'fr', WL = LANG === 'en' ? 'en' : 'fr';
+const sysDark = matchMedia('(prefers-color-scheme: dark)').matches;
+let MODE = S.theme === 'light' || S.theme === 'dark' ? S.theme : (sysDark ? 'dark' : 'light');
+document.documentElement.dataset.mode = MODE;
+const PAL = { dark: { light: '#ffe7c2', core: '#fff6e6', stamp: '#ff6b4a', sea: '#4cc9c0', halo: '#0b1016', vtext: '#ffd9cf', ttext: '#d8fbf7', bld: '#1e2a33', sky: '#0b1016', horizon: '#1b3b47', style: 'dark' },
+              light: { light: '#0f7f86', core: '#0f7f86', stamp: '#ef5a3a', sea: '#0f7f86', halo: '#ffffff', vtext: '#b8331a', ttext: '#0b5a5f', bld: '#d9e1e5', sky: '#cfe3ea', horizon: '#ffffff', style: 'positron' } };
+let NIGHT = PAL[MODE];
 const map = new maplibregl.Map({
-  container: 'map', style: 'https://tiles.openfreemap.org/styles/dark', center: [12, 30], zoom: innerWidth > 900 ? 1.9 : 1.2,
+  container: 'map', style: 'https://tiles.openfreemap.org/styles/' + NIGHT.style, center: [12, 38], zoom: innerWidth > 900 ? 2.6 : 1.9, pitch: 48, bearing: -12,
   attributionControl: { compact: true, customAttribution: '<a href="https://openfreemap.org">OpenFreeMap</a> © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · Natural Earth' },
   maxPitch: 70, dragRotate: true, renderWorldCopies: false
 });
 let CITIES = [], COUNTRIES = null, ISO = {}, ready = false, mode = null, pickCb = null;
-const fly = (lat, lon, zoom, dur = 1.6) => map.flyTo({ center: [lon, lat], zoom, duration: dur * 1000, essential: true, curve: 1.6, padding: sheetPad() });
+const fly = (lat, lon, zoom, dur = 1.6, o = {}) => map.flyTo({ center: [lon, lat], zoom, duration: dur * 1000, essential: true, curve: 1.5, pitch: zoom > 9 ? 58 : 45, bearing: map.getBearing() + (o.turn ?? 0), padding: sheetPad(), ...o });
 const sheetPad = () => ({ top: 70, left: 0, right: 0, bottom: sheet.classList.contains('on') ? Math.round(sheet.getBoundingClientRect().height * .9) : 0 });
-const cityObj = r => ({ id: r[0] + '|' + r[2], name: FR[r[0]] || r[0], en: r[0], iso: r[2], country: ISO[r[2]] || r[1], lat: r[3], lon: r[4], pop: r[5], cap: r[6] });
+const cityObj = r => ({ id: r[0] + '|' + r[2], name: LANG === 'en' ? r[0] : FR[r[0]] || r[0], en: r[0], iso: r[2], country: ISO[r[2]] || r[1], lat: r[3], lon: r[4], pop: r[5], cap: r[6] });
 const minZoom = c => c.pop >= 2e6 ? 0 : c.pop >= 8e5 || c.cap ? 1.5 : c.pop >= 3e5 ? 2.8 : c.pop >= 1e5 ? 3.8 : c.pop >= 4e4 ? 4.8 : 5.8;
 function visitedIsos() {
   const s = new Set();
@@ -55,43 +61,45 @@ const fc = features => ({ type: 'FeatureCollection', features });
 const pt = (lon, lat, p = {}) => ({ type: 'Feature', properties: p, geometry: { type: 'Point', coordinates: [lon, lat] } });
 const line = (coords, p = {}) => ({ type: 'Feature', properties: p, geometry: { type: 'LineString', coordinates: coords } });
 function circlePoly(lat, lon, m) { const c = []; for (let i = 0; i <= 64; i++) { const a = i / 64 * 2 * Math.PI; c.push([lon + m / 111320 / Math.cos(lat * Math.PI / 180) * Math.cos(a), lat + m / 110540 * Math.sin(a)]); } return { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [c] } }; }
-const setData = (id, d) => { const s = ready && map.getSource(id); if (s) s.setData(d); };
+const DATA = {};
+const setData = (id, d) => { DATA[id] = d; const s = ready && map.getSource(id); if (s) s.setData(d); };
 
 map.on('style.load', () => {
-  try { map.setProjection({ type: 'globe' }); } catch (e) {}
-  try { map.setSky({ 'sky-color': '#0b1016', 'horizon-color': '#1b3b47', 'fog-color': '#0b1016', 'sky-horizon-blend': .6, 'horizon-fog-blend': .4, 'fog-ground-blend': .3, 'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 1, 5, 1, 7, 0] }); } catch (e) {}
+  NIGHT = PAL[MODE];
+  try { map.setSky({ 'sky-color': NIGHT.sky, 'horizon-color': NIGHT.horizon, 'fog-color': NIGHT.sky, 'sky-horizon-blend': .7, 'horizon-fog-blend': .5, 'fog-ground-blend': .2 }); } catch (e) {}
   // noms en français dans le fond de carte
-  try { map.getStyle().layers.forEach(l => { if (l.type === 'symbol' && l.layout && l.layout['text-field']) map.setLayoutProperty(l.id, 'text-field', ['coalesce', ['get', 'name:fr'], ['get', 'name:latin'], ['get', 'name']]); }); } catch (e) {}
+  try { map.getStyle().layers.forEach(l => { if (l.type === 'symbol' && l.layout && l.layout['text-field']) map.setLayoutProperty(l.id, 'text-field', ['coalesce', ['get', 'name:' + WL], ['get', 'name:latin'], ['get', 'name']]); }); } catch (e) {}
   const empty = fc([]);
-  ['countries', 'cities', 'visited', 'route', 'trip', 'tripstops', 'refc', 'me'].forEach(id => map.addSource(id, { type: 'geojson', data: empty }));
+  ['countries', 'cities', 'visited', 'route', 'trip', 'tripstops', 'refc', 'me'].forEach(id => map.addSource(id, { type: 'geojson', data: DATA[id] || empty }));
+  try { const src = Object.keys(map.getStyle().sources).find(k => map.getStyle().sources[k].type === 'vector'); if (src) map.addLayer({ id: 'bld3d', type: 'fill-extrusion', source: src, 'source-layer': 'building', minzoom: 13.5, paint: { 'fill-extrusion-color': NIGHT.bld, 'fill-extrusion-height': ['interpolate', ['linear'], ['zoom'], 13.5, 0, 15, ['coalesce', ['get', 'render_height'], 12]], 'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0], 'fill-extrusion-opacity': .85 } }); } catch (e) {}
   map.addLayer({ id: 'visited-land', type: 'fill', source: 'countries', filter: ['==', ['get', 'v'], 1], paint: { 'fill-color': NIGHT.stamp, 'fill-opacity': ['interpolate', ['linear'], ['zoom'], 1, .28, 6, .06] } });
   map.addLayer({ id: 'visited-border', type: 'line', source: 'countries', filter: ['==', ['get', 'v'], 1], paint: { 'line-color': NIGHT.stamp, 'line-width': 1.2, 'line-opacity': .7 } });
   map.addLayer({ id: 'country-hit', type: 'fill', source: 'countries', paint: { 'fill-color': '#000', 'fill-opacity': 0 } });
   const show = k => ['step', ['zoom'], ['case', ['<=', ['get', 'mz'], 0], k, 0], 1.5, ['case', ['<=', ['get', 'mz'], 1.5], k, 0], 2.8, ['case', ['<=', ['get', 'mz'], 2.8], k, 0], 3.8, ['case', ['<=', ['get', 'mz'], 3.8], k, 0], 4.8, ['case', ['<=', ['get', 'mz'], 4.8], k, 0], 5.8, k];
   const rad = (a, b, c) => ['interpolate', ['linear'], ['zoom'], 1, ['*', a, ['get', 'r']], 6, ['*', b, ['get', 'r']], 10, ['*', c, ['get', 'r']]];
   map.addLayer({ id: 'city-glow', type: 'circle', source: 'cities', paint: { 'circle-color': NIGHT.light, 'circle-blur': 1, 'circle-radius': rad(1.6, 2.6, 3), 'circle-opacity': show(.45) } });
-  map.addLayer({ id: 'city-dot', type: 'circle', source: 'cities', paint: { 'circle-color': '#fff6e6', 'circle-radius': rad(.5, .8, 1), 'circle-opacity': show(1), 'circle-stroke-width': 0 } });
+  map.addLayer({ id: 'city-dot', type: 'circle', source: 'cities', paint: { 'circle-color': NIGHT.core, 'circle-radius': rad(.5, .8, 1), 'circle-opacity': show(1), 'circle-stroke-width': 0 } });
   map.addLayer({ id: 'route-glow', type: 'line', source: 'route', layout: { 'line-cap': 'round' }, paint: { 'line-color': NIGHT.stamp, 'line-width': 6, 'line-opacity': .18, 'line-blur': 4 } });
   map.addLayer({ id: 'route', type: 'line', source: 'route', layout: { 'line-cap': 'round' }, paint: { 'line-color': NIGHT.stamp, 'line-width': 2.2, 'line-dasharray': [0, 4, 3] } });
   map.addLayer({ id: 'trip', type: 'line', source: 'trip', layout: { 'line-cap': 'round' }, paint: { 'line-color': NIGHT.sea, 'line-width': 2.6, 'line-dasharray': [0, 4, 3] } });
   map.addLayer({ id: 'visited-halo', type: 'circle', source: 'visited', paint: { 'circle-color': NIGHT.stamp, 'circle-radius': 14, 'circle-opacity': .25, 'circle-blur': .6 } });
-  map.addLayer({ id: 'visited-dot', type: 'circle', source: 'visited', paint: { 'circle-color': NIGHT.stamp, 'circle-radius': 6, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
-  map.addLayer({ id: 'visited-name', type: 'symbol', source: 'visited', layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Bold'], 'text-size': 12, 'text-offset': [0, 1.3], 'text-anchor': 'top', 'text-allow-overlap': false }, paint: { 'text-color': '#ffd9cf', 'text-halo-color': '#0b1016', 'text-halo-width': 1.6 } });
-  map.addLayer({ id: 'trip-stops', type: 'circle', source: 'tripstops', paint: { 'circle-color': NIGHT.sea, 'circle-radius': 7, 'circle-stroke-color': '#0b1016', 'circle-stroke-width': 2 } });
-  map.addLayer({ id: 'trip-label', type: 'symbol', source: 'tripstops', layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'], 'text-size': 13, 'text-offset': [0, 1.4], 'text-anchor': 'top' }, paint: { 'text-color': '#d8fbf7', 'text-halo-color': '#0b1016', 'text-halo-width': 1.6 } });
+  map.addLayer({ id: 'visited-dot', type: 'circle', source: 'visited', paint: { 'circle-color': NIGHT.stamp, 'circle-radius': 6, 'circle-stroke-color': MODE === 'dark' ? '#fff' : '#fff', 'circle-stroke-width': 2 } });
+  map.addLayer({ id: 'visited-name', type: 'symbol', source: 'visited', layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Bold'], 'text-size': 12, 'text-offset': [0, 1.3], 'text-anchor': 'top', 'text-allow-overlap': false }, paint: { 'text-color': NIGHT.vtext, 'text-halo-color': NIGHT.halo, 'text-halo-width': 1.6 } });
+  map.addLayer({ id: 'trip-stops', type: 'circle', source: 'tripstops', paint: { 'circle-color': NIGHT.sea, 'circle-radius': 7, 'circle-stroke-color': NIGHT.halo, 'circle-stroke-width': 2 } });
+  map.addLayer({ id: 'trip-label', type: 'symbol', source: 'tripstops', layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'], 'text-size': 13, 'text-offset': [0, 1.4], 'text-anchor': 'top' }, paint: { 'text-color': NIGHT.ttext, 'text-halo-color': NIGHT.halo, 'text-halo-width': 1.6 } });
   map.addLayer({ id: 'refc', type: 'line', source: 'refc', paint: { 'line-color': NIGHT.sea, 'line-width': 1.5, 'line-dasharray': [2, 3] } });
   map.addLayer({ id: 'me-acc', type: 'fill', source: 'me', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#2f7cf6', 'fill-opacity': .14 } });
   map.addLayer({ id: 'me', type: 'circle', source: 'me', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': '#2f7cf6', 'circle-radius': 8, 'circle-stroke-color': '#fff', 'circle-stroke-width': 3 } });
   ready = true;
   if (COUNTRIES) refreshAll();
-  animate();
+  if (!animating) { animating = true; animate(); }
 });
 map.on('error', e => { console.warn('carte', e?.error?.message); if (!ready && /style|fetch/i.test(e?.error?.message || '')) toast('Fond de carte indisponible, vérifiez la connexion'); });
 
 // pointillés qui avancent + halo qui respire
 const DASH = [[0, 4, 3], [.5, 4, 2.5], [1, 4, 2], [1.5, 4, 1.5], [2, 4, 1], [2.5, 4, .5], [3, 4, 0], [0, .5, 3, 3.5], [0, 1, 3, 3], [0, 1.5, 3, 2.5], [0, 2, 3, 2], [0, 2.5, 3, 1.5], [0, 3, 3, 1], [0, 3.5, 3, .5]];
 const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-let dashI = 0, lastT = 0;
+let dashI = 0, lastT = 0, animating = false;
 function animate(t = 0) {
   if (!still && t - lastT > 70 && ready) {
     lastT = t; dashI = (dashI + 1) % DASH.length;
@@ -101,9 +109,10 @@ function animate(t = 0) {
 }
 // le globe tourne doucement tant qu'on n'y touche pas
 let spinning = !still;
-const stopSpin = () => { spinning = false; };
+let replaying = false;
+const stopSpin = () => { spinning = false; replaying = false; };
 ['mousedown', 'touchstart', 'wheel'].forEach(ev => map.getCanvasContainer().addEventListener(ev, stopSpin, { passive: true }));
-function spin() { if (!spinning || map.getZoom() > 3.5) return; const c = map.getCenter(); c.lng -= 6; map.easeTo({ center: c, duration: 1000, easing: n => n }); }
+function spin() { if (!spinning || map.getZoom() > 3.5) return; const c = map.getCenter(); c.lng += 4; map.easeTo({ center: c, bearing: map.getBearing() + .6, duration: 1000, easing: n => n }); }
 map.on('moveend', () => { if (spinning) spin(); });
 map.on('load', () => { spin(); document.querySelectorAll('.maplibregl-compact-show').forEach(e => e.classList.remove('maplibregl-compact-show')); });
 
@@ -124,12 +133,13 @@ function refreshVisited() {
   if (COUNTRIES) setData('countries', fc(COUNTRIES.features.map(f => ({ ...f, properties: { ...f.properties, v: vi.has(f.properties.iso) ? 1 : 0 } }))));
   updateBrand();
 }
+var visitedOrdered = () => Object.entries(S.cities).map(([id, c]) => ({ id, ...c })).sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.t || 0) - (b.t || 0));
 function updateBrand() { const b = $('#brand'); if (!b) return; const n = Object.keys(S.cities).length, p = visitedIsos().size; b.innerHTML = `<b>Carnet de route</b><span>${p} pays · ${n} ville${n > 1 ? 's' : ''} visitée${n > 1 ? 's' : ''}</span>`; }
 
 async function loadData() {
   const [c, k] = await Promise.all([fetch('data/countries.json').then(r => { if (!r.ok) throw 0; return r.json(); }), fetch('data/cities.json').then(r => { if (!r.ok) throw 0; return r.json(); })]);
   COUNTRIES = c;
-  c.features.forEach(f => { ISO[f.properties.iso] = f.properties.n; });
+  c.features.forEach(f => { ISO[f.properties.iso] = LANG === 'en' ? f.properties.en : f.properties.n; if (LANG === 'en') f.properties.n = f.properties.en; });
   CITIES = k.map(cityObj);
   refreshAll();
 }
@@ -261,8 +271,8 @@ async function wikiNear(lg, lat, lon, r) {
   }).filter(m => !NOTSIGHT.test(m.desc + ' ' + m.name) && !/^(Liste|List of)/.test(m.name));
 }
 // Source principale : Wikidata (classement par notoriété = nombre de langues où le lieu a un article)
-const SIGHT = /monument|musée|église|basilique|cathédrale|chapelle|temple|mosquée|synagogue|sanctuaire|monastère|abbaye|couvent|palais|château|forteresse|fort\b|citadelle|fontaine|place|pont|tour|site archéologique|ruine|parc|jardin|colline|stade|amphithéâtre|arc |arc de|colonne|obélisque|théâtre|opéra|mausolée|mémorial|statue|sculpture|bâtiment|édifice|gratte-ciel|attraction|zoo|aquarium|plage|belvédère|point de vue|porte de ville|porte|marché|bazar|villa|forum|thermes|cirque|catacombe|cimetière|phare|île|lac|montagne|sommet|cascade|grotte|quartier historique|centre historique|rue commerçante|promenade|galerie d'art|bien culturel|patrimoine mondial|lieu de culte|tombe|pyramide|mur|rempart|canal|port|tour d'observation|mirador|jardin botanique|domaine|manoir|hôtel particulier/i;
-const NOSIGHT = /État historique|pays|commune|capitale|ville|municipalité|province|région|traité|guerre|bataille|événement|organisation|université|école|lycée|métro|gare|station|ligne de|réseau|entreprise|club|équipe|diocèse|archidiocèse|paroisse|ordre religieux|fresque|peinture|tableau|incendie|période|subdivision|circonscription|arrondissement|district|hôpital|ambassade|aéroport|autoroute|route|rue$|avenue|boulevard/i;
+const SIGHT = /museum|church|basilica|cathedral|chapel|mosque|shrine|abbey|palace|castle|fortress|citadel|fountain|square|bridge|tower|archaeological|ruins|park|garden|hill|stadium|amphitheat|arch\b|obelisk|theatre|theater|opera|mausoleum|memorial|statue|sculpture|building|skyscraper|tourist attraction|aquarium|beach|viewpoint|gate|market|bazaar|baths|catacomb|cemetery|lighthouse|island|lake|mountain|waterfall|cave|historic district|old town|art gallery|cultural property|world heritage|place of worship|tomb|pyramid|wall|canal|monument|musée|église|basilique|cathédrale|chapelle|temple|mosquée|synagogue|sanctuaire|monastère|abbaye|couvent|palais|château|forteresse|fort\b|citadelle|fontaine|place|pont|tour|site archéologique|ruine|parc|jardin|colline|stade|amphithéâtre|arc |arc de|colonne|obélisque|théâtre|opéra|mausolée|mémorial|statue|sculpture|bâtiment|édifice|gratte-ciel|attraction|zoo|aquarium|plage|belvédère|point de vue|porte de ville|porte|marché|bazar|villa|forum|thermes|cirque|catacombe|cimetière|phare|île|lac|montagne|sommet|cascade|grotte|quartier historique|centre historique|rue commerçante|promenade|galerie d'art|bien culturel|patrimoine mondial|lieu de culte|tombe|pyramide|mur|rempart|canal|port|tour d'observation|mirador|jardin botanique|domaine|manoir|hôtel particulier/i;
+const NOSIGHT = /historical country|^country|sovereign state|city-state|^city|big city|capital city|municipality|^province|^region|^treaty|^war|^battle|organization|university|^school|metro|railway station|^station|transport network|business|enterprise|sports club|football club|diocese|parish|religious order|fresco|painting|^fire|historical period|hospital|embassy|^airport|^road|^street|^avenue|État historique|pays|commune|capitale|ville|municipalité|province|région|traité|guerre|bataille|événement|organisation|université|école|lycée|métro|gare|station|ligne de|réseau|entreprise|club|équipe|diocèse|archidiocèse|paroisse|ordre religieux|fresque|peinture|tableau|incendie|période|subdivision|circonscription|arrondissement|district|hôpital|ambassade|aéroport|autoroute|route|rue$|avenue|boulevard/i;
 async function wikidataNear(lat, lon, r) {
   const sp = q => fetch('https://query.wikidata.org/sparql?format=json&query=' + encodeURIComponent(q)).then(x => { if (!x.ok) throw new Error('HTTP ' + x.status); return x.json(); });
   const a = await sp(`SELECT ?item ?sl ?loc WHERE { SERVICE wikibase:around { ?item wdt:P625 ?loc . bd:serviceParam wikibase:center "Point(${lon} ${lat})"^^geo:wktLiteral . bd:serviceParam wikibase:radius "${(r / 1000).toFixed(1)}" . } ?item wikibase:sitelinks ?sl . FILTER(?sl > 2) } ORDER BY DESC(?sl) LIMIT 400`);
@@ -270,7 +280,7 @@ async function wikidataNear(lat, lon, r) {
   const ids = [...new Set(rows.map(b => 'wd:' + b.item.value.split('/').pop()))];
   const det = {};
   for (let i = 0; i < ids.length; i += 200) {
-    const b = await sp(`SELECT ?item (SAMPLE(?l) AS ?label) (SAMPLE(?le) AS ?labelEn) (SAMPLE(?d) AS ?desc) (SAMPLE(?img) AS ?pic) (SAMPLE(?ft) AS ?fr) (SAMPLE(?et) AS ?en) (GROUP_CONCAT(DISTINCT ?tl; separator="|") AS ?types) WHERE { VALUES ?item { ${ids.slice(i, i + 200).join(' ')} } OPTIONAL { ?item rdfs:label ?l FILTER(lang(?l)="fr") } OPTIONAL { ?item rdfs:label ?le FILTER(lang(?le)="en") } OPTIONAL { ?item schema:description ?d FILTER(lang(?d)="fr") } OPTIONAL { ?item wdt:P18 ?img } OPTIONAL { ?s schema:about ?item ; schema:isPartOf <https://fr.wikipedia.org/> ; schema:name ?ft } OPTIONAL { ?s2 schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> ; schema:name ?et } OPTIONAL { ?item wdt:P31 ?ty . ?ty rdfs:label ?tl FILTER(lang(?tl)="fr") } } GROUP BY ?item`);
+    const b = await sp(`SELECT ?item (SAMPLE(?l) AS ?label) (SAMPLE(?le) AS ?labelEn) (SAMPLE(?d) AS ?desc) (SAMPLE(?img) AS ?pic) (SAMPLE(?ft) AS ?fr) (SAMPLE(?et) AS ?en) (GROUP_CONCAT(DISTINCT ?tl; separator="|") AS ?types) WHERE { VALUES ?item { ${ids.slice(i, i + 200).join(' ')} } OPTIONAL { ?item rdfs:label ?l FILTER(lang(?l)="${WL}") } OPTIONAL { ?item rdfs:label ?le FILTER(lang(?le)="en") } OPTIONAL { ?item schema:description ?d FILTER(lang(?d)="${WL}") } OPTIONAL { ?item wdt:P18 ?img } OPTIONAL { ?s schema:about ?item ; schema:isPartOf <https://fr.wikipedia.org/> ; schema:name ?ft } OPTIONAL { ?s2 schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> ; schema:name ?et } OPTIONAL { ?item wdt:P31 ?ty . ?ty rdfs:label ?tl FILTER(lang(?tl)="${WL}") } } GROUP BY ?item`);
     b.results.bindings.forEach(x => { det[x.item.value] = x; });
   }
   const seen = new Set();
@@ -279,7 +289,7 @@ async function wikidataNear(lat, lon, r) {
     const d = det[x.item.value] || {}, types = d.types?.value || '', name = d.label?.value || d.labelEn?.value;
     if (!name || !SIGHT.test(types + ' ' + (d.desc?.value || '')) || NOSIGHT.test(types.split('|')[0] || '') || /jeux olympiques|championnat|coupe du monde|épreuve|compétition|saison|édition/i.test(name + ' ' + types)) return null;
     const m = (x.loc.value.match(/Point\(([-\d.]+) ([-\d.]+)\)/) || []); if (!m[1]) return null;
-    const wk = d.fr ? 'fr:' + d.fr.value : d.en ? 'en:' + d.en.value : null;
+    const wk = WL === 'en' ? (d.en ? 'en:' + d.en.value : d.fr ? 'fr:' + d.fr.value : null) : (d.fr ? 'fr:' + d.fr.value : d.en ? 'en:' + d.en.value : null);
     if (wk && d.pic) IMG[wk] = d.pic.value.replace(/^http:/, 'https:') + '?width=480';
     const ty = (types.split('|').find(t => SIGHT.test(t)) || types.split('|')[0] || 'Lieu');
     return { id: 'wd:' + x.item.value.split('/').pop(), name: name[0].toUpperCase() + name.slice(1), type: ty[0].toUpperCase() + ty.slice(1), lat: +m[2], lon: +m[1], wiki: wk, score: +x.sl.value, desc: d.desc?.value || '' };
@@ -287,7 +297,7 @@ async function wikidataNear(lat, lon, r) {
 }
 async function fetchMonuments(lat, lon, r) {
   try { const w = await wikidataNear(lat, lon, r); if (w.length >= 5) { try { localStorage.setItem('img-v1', JSON.stringify(IMG)); } catch (e) {} return w; } } catch (e) {}
-  let d = await wikiNear('fr', lat, lon, r).catch(() => []);
+  let d = await wikiNear(WL, lat, lon, r).catch(() => []);
   if (d.length < 25) { const en = await wikiNear('en', lat, lon, r).catch(() => []); d = d.concat(en.filter(m => !d.some(k => km(k.lat, k.lon, m.lat, m.lon) < .08))); }
   try { localStorage.setItem('img-v1', JSON.stringify(IMG)); } catch (e) {}
   if (!d.length) throw new Error('vide');
@@ -373,11 +383,11 @@ function openCity(c, tab = 'mon') {
   setTab('map', true);
   renderCity();
   loadMons(); loadList('res');
-  if (!c.point) { const k = 'fr:' + c.name; wikiImages([k], 900).then(() => { if (sheetCtx?.c === c) { const h = $('#hero'); if (h && imgOf(k)) { h.style.backgroundImage = `url("${imgOf(k)}")`; h.classList.add('photo'); } } }); }
+  if (!c.point) { const k = WL + ':' + c.name; wikiImages([k], 900).then(() => { if (sheetCtx?.c === c) { const h = $('#hero'); if (h && imgOf(k)) { h.style.backgroundImage = `url("${imgOf(k)}")`; h.classList.add('photo'); } } }); }
 }
 const inR = (x, l) => (l.items || []).filter(r => km(x.ref.lat, x.ref.lon, r.lat, r.lon) * 1000 <= l.radius).length;
 function renderCity() {
-  const x = sheetCtx, c = x.c, v = S.cities[c.id], hk = 'fr:' + c.name;
+  const x = sheetCtx, c = x.c, v = S.cities[c.id], hk = WL + ':' + c.name;
   openSheet(flag(c.iso) + c.name, c.country || '', `
     ${c.point ? '' : `<div class="hero${imgOf(hk) ? ' photo' : ''}" id="hero" style="${imgOf(hk) ? `background-image:url(&quot;${esc(imgOf(hk))}&quot;)` : ''}">${v ? `<span class="stampmark">Visité · ${fmtDate(v.date)}</span>` : ''}</div>`}
     <div class="acts">
@@ -629,6 +639,32 @@ async function hereSheet() {
   });
 }
 
+const bearingTo = (a, b) => { const r = Math.PI / 180, y = Math.sin((b.lon - a.lon) * r) * Math.cos(b.lat * r), x = Math.cos(a.lat * r) * Math.sin(b.lat * r) - Math.sin(a.lat * r) * Math.cos(b.lat * r) * Math.cos((b.lon - a.lon) * r); return Math.atan2(y, x) / r; };
+const moveEnd = () => new Promise(r => map.once('moveend', r));
+async function replayRoute() {
+  const vs = visitedOrdered(); if (!vs.length) return;
+  sheet.className = 'sheet'; sheetCtx = null; clearPois(); setTab('map', true);
+  spinning = false; await new Promise(r => setTimeout(r, 50)); replaying = true;
+  toast('Touchez la carte pour arrêter');
+  for (let i = 0; i < vs.length && replaying; i++) {
+    const c = vs[i], nx = vs[i + 1] || vs[i - 1] || c;
+    map.flyTo({ center: [c.lon, c.lat], zoom: 11.5, pitch: 62, bearing: nx === c ? map.getBearing() + 30 : bearingTo(c, nx), duration: i ? 5200 : 3500, curve: 1.8, essential: true });
+    await moveEnd(); if (!replaying) break;
+    toast((i + 1) + '. ' + c.name + (c.date ? ' · ' + fmtDate(c.date) : ''));
+    map.easeTo({ bearing: map.getBearing() + 25, duration: 2200, easing: n => n }); await moveEnd();
+  }
+  if (replaying) { replaying = false; showRoute(); }
+}
+function setMode(m) { MODE = m; S.theme = m; save(); document.documentElement.dataset.mode = m; ready = false; map.setStyle('https://tiles.openfreemap.org/styles/' + PAL[m].style); updatePrefs(); }
+function updatePrefs() {
+  const t = $('#themeBtn'), l = $('#langBtn'); if (!t) return;
+  t.innerHTML = MODE === 'dark' ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>' : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>';
+  t.setAttribute('aria-label', MODE === 'dark' ? 'Mode clair' : 'Mode sombre');
+  l.textContent = LANG === 'en' ? 'FR' : 'EN'; l.setAttribute('aria-label', 'Langue');
+}
+$('#themeBtn').onclick = () => setMode(MODE === 'dark' ? 'light' : 'dark');
+$('#langBtn').onclick = () => { S.lang = LANG === 'en' ? 'fr' : 'en'; save(); location.reload(); };
+updatePrefs();
 function showRoute() {
   const vs = Object.values(S.cities); if (!vs.length) return;
   sheet.className = 'sheet'; sheetCtx = null; clearPois(); setTab('map', true); spinning = false;
@@ -642,11 +678,12 @@ function visitedSheet() {
   const isos = visitedIsos();
   openSheet('Mes tampons', 'Les lieux où vous êtes allé', `
     <div class="stats"><div><b>${isos.size}</b><span>pays</span></div><div><b>${cs.length}</b><span>villes</span></div><div><b>${ps.length}</b><span>lieux</span></div></div>
-    <div class="row" style="margin-top:10px"><button class="btn pri" id="here" style="flex:1;justify-content:center">Je suis ici : marquer un lieu</button>${cs.length > 1 ? '<button class="btn" id="myroute">Voir mon parcours</button>' : ''}</div>
+    <div class="row" style="margin-top:10px"><button class="btn pri" id="here" style="flex:1;justify-content:center">Je suis ici : marquer un lieu</button></div>${cs.length ? `<div class="row" style="margin-top:8px">${cs.length > 1 ? '<button class="btn" id="myroute" style="flex:1;justify-content:center">Voir mon parcours</button>' : ''}<button class="btn" id="replay" style="flex:1;justify-content:center">Rejouer mon parcours</button></div>` : ''}
     <h4>Villes</h4>${cs.length ? `<ul class="list">${cs.map(([id, c]) => `<li class="item" data-go="${esc(id)}"><div class="ic star">${esc(c.name[0])}</div><div><h3>${esc(c.name)}</h3><p>${esc(c.country || '')} · ${fmtDate(c.date)}</p></div><div class="meta"><button class="tick on" data-rc="${esc(id)}" aria-label="Retirer">✓</button></div></li>`).join('')}</ul>` : '<p class="note">Aucune ville pour l\'instant. Ouvrez une ville sur la carte ou utilisez « Je suis ici ».</p>'}
     <h4>Lieux</h4>${ps.length ? `<ul class="list">${ps.map(([id, p]) => `<li class="item" data-gp="${esc(id)}"><div class="ic">${p.kind === 'res' ? 'R' : p.kind === 'hot' ? 'H' : 'M'}</div><div><h3>${esc(p.name)}</h3><p>${esc([p.type, p.city].filter(Boolean).join(' · '))} · ${fmtDate(p.date)}</p></div><div class="meta"><button class="tick on" data-rp="${esc(id)}" aria-label="Retirer">✓</button></div></li>`).join('')}</ul>` : '<p class="note">Aucun lieu coché.</p>'}`, 'full');
   $('#here').onclick = hereSheet;
   if ($('#myroute')) $('#myroute').onclick = showRoute;
+  if ($('#replay')) $('#replay').onclick = replayRoute;
   $('#sb').querySelectorAll('[data-rc]').forEach(b => b.onclick = ev => { ev.stopPropagation(); delete S.cities[b.dataset.rc]; save(); drawCities(); visitedSheet(); });
   $('#sb').querySelectorAll('[data-rp]').forEach(b => b.onclick = ev => { ev.stopPropagation(); delete S.places[b.dataset.rp]; save(); visitedSheet(); });
   $('#sb').querySelectorAll('[data-go]').forEach(li => li.onclick = () => { const c = S.cities[li.dataset.go]; const full = CITIES.find(k => k.id === li.dataset.go); openCity(full || { ...c, id: li.dataset.go }); });
@@ -687,10 +724,10 @@ function drawTrip(stops) {
   if (stops.length === 1) fly(stops[0].lat, stops[0].lon, 10); else fitBox([b[0] - .5, b[1] - .5, b[2] + .5, b[3] + .5], 9);
 }
 function clearTrip() { setData('trip', fc([])); setData('tripstops', fc([])); }
-const tcImg = names => { const ims = names.map(n => imgOf('fr:' + n)).filter(Boolean).slice(0, 3); return `<div class="tcimg">${ims.length ? ims.map(u => `<i style="background-image:url(&quot;${esc(u)}&quot;)"></i>`).join('') : '<i></i>'}</div>`; };
+const tcImg = names => { const ims = names.map(n => imgOf(WL + ':' + n)).filter(Boolean).slice(0, 3); return `<div class="tcimg">${ims.length ? ims.map(u => `<i style="background-image:url(&quot;${esc(u)}&quot;)"></i>`).join('') : '<i></i>'}</div>`; };
 function tripsSheet() {
   sheetCtx = { kind: 'trips' }; setTab('trips', true);
-  { const ctx = sheetCtx, miss = [...S.trips.flatMap(t => t.stops.map(x => x.name)), ...window.TRIPS.flatMap(t => t[2].map(x => x[0]))].map(n => 'fr:' + n).filter(k => !(k in IMG)); if (miss.length) wikiImages(miss, 640).then(n => { if (n && sheetCtx === ctx) tripsSheet(); }); } clearTrip();
+  { const ctx = sheetCtx, miss = [...S.trips.flatMap(t => t.stops.map(x => x.name)), ...window.TRIPS.flatMap(t => t[2].map(x => x[0]))].map(n => WL + ':' + n).filter(k => !(k in IMG)); if (miss.length) wikiImages(miss, 640).then(n => { if (n && sheetCtx === ctx) tripsSheet(); }); } clearTrip();
   openSheet('Voyages', 'Vos projets et des idées de parcours', `
     <div class="row"><button class="btn pri" id="nt">+ Créer un voyage</button><button class="btn pri" id="cp">Plan selon un pays</button><button class="btn" id="imp">Importer d'un ami</button></div>
     <h4>Mes voyages</h4>
@@ -750,7 +787,7 @@ function countryPlan(p, days = 7, pace = 3) {
 }
 function openTrip(t) {
   sheetCtx = { kind: 'trip', t }; setTab('trips', true);
-  const miss = t.stops.map(s => 'fr:' + s.name).filter(k => !(k in IMG)); if (miss.length) wikiImages(miss, 640).then(n => { if (n && sheetCtx?.t === t) openTrip(t); });
+  const miss = t.stops.map(s => WL + ':' + s.name).filter(k => !(k in IMG)); if (miss.length) wikiImages(miss, 640).then(n => { if (n && sheetCtx?.t === t) openTrip(t); });
   drawTrip(t.stops);
   const total = t.stops.reduce((a, s) => a + (+s.nights || 0), 0);
   let day = 0;
@@ -759,7 +796,7 @@ function openTrip(t) {
     <label class="field">Nom du voyage<input id="tn" value="${esc(t.name)}"></label>
     <label class="field">Date de départ<input id="td" type="date" value="${esc(t.start)}"></label>
     <h4>Étapes</h4>
-    ${t.stops.length ? `<ol class="tl">${t.stops.map((s, i) => { const from = day; day += +s.nights || 0; const byDay = {}; s.places.forEach(p => (byDay[p.day || 0] ||= []).push(p)); const im = imgOf('fr:' + s.name); return `<li data-n="${i + 1}"><div class="tlimg" data-oc="${i}" role="button" ${im ? `style="background-image:linear-gradient(180deg,#0000 50%,#0007),url(&quot;${esc(im)}&quot;)"` : ''}><span>${esc(s.name)}</span></div><div class="tlb">
+    ${t.stops.length ? `<ol class="tl">${t.stops.map((s, i) => { const from = day; day += +s.nights || 0; const byDay = {}; s.places.forEach(p => (byDay[p.day || 0] ||= []).push(p)); const im = imgOf(WL + ':' + s.name); return `<li data-n="${i + 1}"><div class="tlimg" data-oc="${i}" role="button" ${im ? `style="background-image:linear-gradient(180deg,#0000 50%,#0007),url(&quot;${esc(im)}&quot;)"` : ''}><span>${esc(s.name)}</span></div><div class="tlb">
       <div class="row"><small>Jours ${from + 1} à ${Math.max(from + 1, day)} · ${s.places.length} lieu${s.places.length > 1 ? 'x' : ''}</small><span class="row" style="gap:4px"><button class="mini" data-m="${i}" aria-label="Moins une nuit">−</button><b style="width:44px;text-align:center;font-size:13px">${s.nights} nuit${s.nights > 1 ? 's' : ''}</b><button class="mini" data-p="${i}" aria-label="Plus une nuit">+</button><button class="mini" data-u="${i}" aria-label="Monter">↑</button><button class="mini" data-x="${i}" aria-label="Supprimer">×</button></span></div>
       ${Object.keys(byDay).sort((a, b) => a - b).map(dk => `${+dk ? `<div class="dayh"><b>Jour ${dk}</b></div>` : ''}${byDay[dk].map(p => `<div class="tlp"><span>${p.kind === 'res' ? 'Repas : ' : p.kind === 'hot' ? 'Nuit : ' : ''}${esc(p.name)}</span><button class="mini" data-rp="${i}:${esc(p.id)}" aria-label="Retirer">×</button></div>`).join('')}`).join('')}</div></li>`; }).join('')}</ol>` : '<p class="note">Ajoutez une première étape.</p>'}
     <div class="row"><button class="btn pri" id="as">+ Ajouter une étape</button></div>
@@ -849,7 +886,7 @@ async function search(v, remote) {
   draw();
   if (remote) {
     try {
-      const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&accept-language=fr&q=' + encodeURIComponent(v)).then(r => r.json());
+      const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&accept-language=' + LANG + '&q=' + encodeURIComponent(v)).then(r => r.json());
       items = items.concat(r.map(p => ({ k: 'place', name: p.name || p.display_name.split(',')[0], sub: p.display_name.split(',').slice(1, 3).join(',').trim(), lat: +p.lat, lon: +p.lon, type: p.addresstype || p.type })));
       draw();
     } catch (e) { toast('Recherche mondiale indisponible'); }
