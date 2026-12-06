@@ -197,3 +197,4 @@ h4{margin:18px 0 6px;font-size:13px;color:var(--mut);font-weight:600}
 .tlp{font-size:14px;display:flex;justify-content:space-between;align-items:center;padding:4px 0;border-top:1px solid var(--line)}
 .tc{padding:0;overflow:hidden}.tc h3{margin:12px 14px 2px}.tc p{margin:0 14px 12px}
 .tcimg{display:flex;height:120px;gap:2px}.tcimg i{flex:1;background:linear-gradient(135deg,#0f6e7a,#ffb199) center/cover}
+.item .meta.row{flex-direction:row;align-items:center}

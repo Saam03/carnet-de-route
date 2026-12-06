@@ -202,7 +202,7 @@ async function wikidataNear(lat, lon, r) {
   return rows.map(x => {
     if (seen.has(x.item.value)) return null; seen.add(x.item.value);
     const d = det[x.item.value] || {}, types = d.types?.value || '', name = d.label?.value || d.labelEn?.value;
-    if (!name || !SIGHT.test(types + ' ' + (d.desc?.value || '')) || NOSIGHT.test(types.split('|')[0] || '')) return null;
+    if (!name || !SIGHT.test(types + ' ' + (d.desc?.value || '')) || NOSIGHT.test(types.split('|')[0] || '') || /jeux olympiques|championnat|coupe du monde|épreuve|compétition|saison|édition/i.test(name + ' ' + types)) return null;
     const m = (x.loc.value.match(/Point\(([-\d.]+) ([-\d.]+)\)/) || []); if (!m[1]) return null;
     const wk = d.fr ? 'fr:' + d.fr.value : d.en ? 'en:' + d.en.value : null;
     if (wk && d.pic) IMG[wk] = d.pic.value.replace(/^http:/, 'https:') + '?width=480';
@@ -297,7 +297,7 @@ function openCity(c, tab = 'mon') {
   map.flyTo([c.lat, c.lon], Math.max(map.getZoom(), c.point ? map.getZoom() : 13), { duration: .8 });
   setTab('map', true);
   renderCity();
-  loadMons(); loadList('res');
+  loadMons(); loadList('res').then(() => { if (sheetCtx?.c === c && !sheetCtx.L.hot.items && sheetCtx.L.hot.state !== 'loading') loadList('hot'); });
   if (!c.point) { const k = 'fr:' + c.name; wikiImages([k], 900).then(() => { if (sheetCtx?.c === c) { const h = $('#hero'); if (h && imgOf(k)) { h.style.backgroundImage = `url("${imgOf(k)}")`; h.classList.add('photo'); } } }); }
 }
 const inR = (x, l) => (l.items || []).filter(r => km(x.ref.lat, x.ref.lon, r.lat, r.lon) * 1000 <= l.radius).length;
@@ -406,7 +406,7 @@ async function loadList(k) {
   try {
     const d = await LISTS[k].fetch(x.ref.lat, x.ref.lon, need);
     if (sheetCtx !== x) return;
-    l.items = d; l.fetchedR = need; l.fetchedRef = x.ref; l.state = 'ok';
+    const seen = []; l.items = d.filter(r => { const n = norm(r.name); if (seen.some(o => o.n === n && km(o.lat, o.lon, r.lat, r.lon) < .15)) return false; seen.push({ n, lat: r.lat, lon: r.lon }); return true; }); l.fetchedR = need; l.fetchedRef = x.ref; l.state = 'ok';
     if (k === 'hot') wikiImages(d.map(h => h.wiki).filter(Boolean)).then(() => { if (sheetCtx === x && x.tab === k) renderPane(); });
   } catch (e) { if (sheetCtx !== x) return; l.state = 'err'; }
   if (x.tab === k) renderPane(); else updateCounts();
@@ -435,7 +435,7 @@ function renderList(k) {
     </div>
     <div class="chips">${C.budgets.map(([b, t]) => `<button class="chip" data-b="${b}" aria-pressed="${l.budgets.has(b)}">${t}</button>`).join('')}</div>
     ${k === 'hot' ? `<a class="extl" href="https://www.booking.com/searchresults.fr.html?ss=${encodeURIComponent(x.c.name)}" target="_blank" rel="noopener">${ICO.bed}<span>Voir prix et disponibilités sur Booking</span>${ICO.ext}</a><a class="extl" href="https://www.airbnb.fr/s/${encodeURIComponent(x.c.name)}/homes" target="_blank" rel="noopener">${ICO.bed}<span>Logements sur Airbnb</span>${ICO.ext}</a>` : ''}
-    ${l.state === 'loading' ? skel(5, C.wait + ' (jusqu\'à 10 secondes)') : l.state === 'err' ? errMsg : ''}
+    ${l.state === 'loading' ? skel(5, C.wait + ' (jusqu\'à 30 secondes, les serveurs OpenStreetMap sont très demandés)') : l.state === 'err' ? errMsg : ''}
     ${l.state === 'ok' ? `<p class="note">${list.length} ${C.word}${list.length > 1 ? 's' : ''} à moins de ${fmtD(l.radius / 1000)} ${x.ref.label}${list.length > 200 ? ' · 200 premiers' : ''}</p>` : ''}
     <ul class="list">${shown.map(r => { const im = imgOf(r.wiki); return `<li class="item" data-i="${esc(r.id)}">${im ? `<div class="th" style="background-image:url(&quot;${esc(im)}&quot;)"></div>` : `<div class="av ${kindCls(r.kind)}">${kindIcon(r.kind)}</div>`}<div><h3>${esc(r.name)}</h3><p>${esc(C.sub(r))}</p><p class="sub2"><span class="dist">${fmtD(r.d)}</span><button class="pbtn" data-p="${esc(r.id)}" aria-label="Budget, toucher pour corriger">${price(budgetOf(r))}</button></p></div><div class="meta row">${addBtn(r)}${placeTick(r)}</div></li>`; }).join('')}</ul>
     ${l.state === 'ok' && !list.length ? '<p class="empty">Rien avec ces filtres. Élargissez le rayon.</p>' : ''}
