@@ -1,9 +1,9 @@
 /*
-VOICE: carnet de route entre amis, net et chaleureux, outil d'abord
-IDEA: le carnet de voyage tamponné : la carte est la page, les lieux visités sont des tampons
-PICTURE: la carte plein écran, une feuille qui remonte du bas comme une page de carnet
-COLOUR and TYPE: blanc papier, encre #13202b, bleu lagon #0f6e7a dominant, corail #ff5a3c pour les tampons ; Outfit
-LAYOUT: carte plein écran, barre de recherche en haut, onglets en bas, feuille glissante
+VOICE: un vol de nuit entre amis : calme, lumineux, précis
+IDEA: la Terre vue de nuit : chaque ville est une lumière, chaque voyage un trait de lumière en pointillés
+PICTURE: un globe 3D qui tourne dans un ciel étoilé, les lieux visités brûlent en corail
+COLOUR and TYPE: nuit #0b1016, lumière chaude #ffe7c2, corail #ff6b4a pour le vécu, lagon #4cc9c0 pour les projets ; Unbounded pour les titres, Outfit pour le texte
+LAYOUT: globe plein écran, verre dépoli flottant (recherche, feuille, onglets)
 */
 :root{color-scheme:light dark;
 --bg:light-dark(#ffffff,#0f1519);--ink:light-dark(#13202b,#e8eef1);--mut:light-dark(#5b6b77,#97a7b2);
@@ -198,3 +198,64 @@ h4{margin:18px 0 6px;font-size:13px;color:var(--mut);font-weight:600}
 .tc{padding:0;overflow:hidden}.tc h3{margin:12px 14px 2px}.tc p{margin:0 14px 12px}
 .tcimg{display:flex;height:120px;gap:2px}.tcimg i{flex:1;background:linear-gradient(135deg,#0f6e7a,#ffb199) center/cover}
 .item .meta.row{flex-direction:row;align-items:center}
+
+/* ---- v4 : la Terre de nuit ---- */
+:root,:root[data-theme=light],:root[data-theme=dark]{color-scheme:dark;--bg:#0f161d;--ink:#eef3f5;--mut:#93a4ae;--line:#24323c;--card:#17212a;--sea:#4cc9c0;--seaink:#06201e;--stamp:#ff6b4a;--stampbg:#3a1a14;--water:#0b1016}
+body{background:#0b1016}
+#map{bottom:0;background:radial-gradient(1px 1px at 12% 18%,#fff8 50%,#0000),radial-gradient(1px 1px at 72% 12%,#fff6 50%,#0000),radial-gradient(1.5px 1.5px at 38% 68%,#fff7 50%,#0000),radial-gradient(1px 1px at 86% 54%,#fff5 50%,#0000),radial-gradient(1px 1px at 22% 82%,#fff6 50%,#0000),radial-gradient(1.5px 1.5px at 58% 34%,#fff4 50%,#0000),radial-gradient(1px 1px at 92% 88%,#fff6 50%,#0000),radial-gradient(1px 1px at 6% 48%,#fff5 50%,#0000),radial-gradient(ellipse at 50% 40%,#13212b,#0b1016 70%)}
+.maplibregl-canvas{outline:none}
+.maplibregl-ctrl-attrib{background:#0b1016aa!important;color:#93a4ae}.maplibregl-ctrl-attrib a{color:#93a4ae}
+.maplibregl-ctrl-bottom-right{bottom:calc(84px + env(safe-area-inset-bottom))}
+.glass,.search input,.fab,.sheet,.tabs,.results{background:#0f161dd9!important;-webkit-backdrop-filter:blur(18px) saturate(1.4);backdrop-filter:blur(18px) saturate(1.4);border-color:#ffffff14!important}
+.search input{color:var(--ink);box-shadow:0 8px 30px #0008}
+.search input::placeholder{color:#93a4ae}
+.fab{color:var(--ink)}
+.brand{position:fixed;z-index:400;left:16px;top:calc(env(safe-area-inset-top) + 66px);pointer-events:none;display:flex;flex-direction:column;gap:2px}
+.brand b{font:700 22px/1.1 Unbounded,Outfit,sans-serif;letter-spacing:-.01em;color:#fff6e6;text-shadow:0 2px 16px #000}
+.brand span{font-size:13px;color:#ffd2c6;text-shadow:0 1px 8px #000}
+.tabs{left:12px;right:12px;bottom:calc(10px + env(safe-area-inset-bottom));height:64px;padding:0;border:1px solid #ffffff14;border-radius:22px;box-shadow:0 10px 30px #0009}
+.tabs button[aria-selected=true]{color:#fff6e6}
+.tabs button[aria-selected=true] svg{color:var(--stamp);filter:drop-shadow(0 0 6px #ff6b4a88)}
+.sheet{bottom:calc(84px + env(safe-area-inset-bottom));left:8px;right:8px;border-radius:26px;border:1px solid #ffffff14;max-height:calc(100% - 84px - env(safe-area-inset-bottom) - env(safe-area-inset-top) - 70px)}
+@media(min-width:760px){.sheet{left:16px;right:auto;width:440px}}
+.sh h2{font:700 24px/1.1 Unbounded,Outfit,sans-serif;letter-spacing:-.01em}
+h4{color:#ffd2c6;text-transform:none}
+.grab::before{background:#ffffff30}
+.x{background:#ffffff12;color:var(--ink)}
+.seg{background:#ffffff0d;box-shadow:0 0 0 6px #0f161d}
+.seg button[aria-selected=true]{background:#ffffff1a;color:#fff6e6;box-shadow:none}
+.act{background:#ffffff08;border-color:#ffffff14}
+.act svg{color:var(--sea)}
+.act.on{background:var(--stamp);border-color:var(--stamp);color:#fff;box-shadow:0 0 24px #ff6b4a66}
+.btn{background:#ffffff0d;border-color:#ffffff18;color:var(--ink)}
+.btn.pri{background:var(--stamp);border-color:var(--stamp);color:#fff;box-shadow:0 6px 20px #ff6b4a44}
+.chip{background:#ffffff08;border-color:#ffffff18;color:var(--ink)}
+.chip[aria-pressed=true]{background:#fff6e6;color:#0b1016;border-color:#fff6e6}
+.card,.fsel,.extl,.pc,.tl>li,.pbtn{background:#ffffff0b}
+.fsel select{color:var(--ink)}
+.fsel select option{background:#0f161d;color:#eef3f5}
+.tick{border-color:#ffffff26;color:#93a4ae}
+.tick.on{background:var(--stamp);border-color:var(--stamp);color:#fff;box-shadow:0 0 14px #ff6b4a88}
+.field input,.field textarea{background:#ffffff0b;border-color:#ffffff1a;color:var(--ink)}
+.stats div{background:#ff6b4a1a;border:1px solid #ff6b4a33}
+.stats b{font-family:Unbounded,Outfit,sans-serif}
+.hero{box-shadow:inset 0 0 0 1px #ffffff14}
+.pci,.tlimg,.tcimg i,.hero{background-color:#17303a}
+.hero:not(.photo){background:radial-gradient(circle at 30% 30%,#ffe7c255,#0000 40%),linear-gradient(135deg,#123a44,#0f161d 60%,#3a1a14)}
+.toast{background:#fff6e6;color:#0b1016;bottom:calc(90px + env(safe-area-inset-bottom))}
+.mk{border-color:#0b1016;box-shadow:0 0 0 2px #fff6e6,0 4px 12px #000a}
+.mk.v{box-shadow:0 0 0 2px #fff,0 0 18px #ff6b4acc}
+.k-mon{background:#4cc9c0;color:#06201e}
+.maplibregl-popup-content{background:#0f161df2;color:var(--ink);border-radius:16px;padding:0 0 12px;overflow:hidden;box-shadow:0 10px 30px #000a;-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);width:240px}
+.maplibregl-popup-content>b,.maplibregl-popup-content>span,.maplibregl-popup-content>small{display:block;margin:0 14px}
+.maplibregl-popup-content>b:first-child{margin-top:12px}
+.maplibregl-popup-content br{display:none}
+.maplibregl-popup-content b{font-size:16px}.maplibregl-popup-content span{color:var(--mut);font-size:13px}
+.maplibregl-popup-content a{color:var(--sea)}
+.maplibregl-popup-close-button{color:#fff;font-size:20px;right:4px;top:2px;z-index:2;text-shadow:0 1px 4px #000}
+.maplibregl-popup-tip{border-top-color:#0f161df2!important;border-bottom-color:#0f161df2!important}
+.poplinks a{background:#ffffff12;color:var(--ink)}
+.results button{color:var(--ink);border-bottom-color:#ffffff10}
+.linkbtn{color:var(--sea)}
+.note{color:var(--mut)}
+.search svg{z-index:1}
