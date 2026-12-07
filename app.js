@@ -28,7 +28,7 @@ document.documentElement.dataset.mode = MODE;
 const PAL = { dark: { light: '#ffe7c2', core: '#fff6e6', stamp: '#ff6b4a', sea: '#4cc9c0', halo: '#0b1016', vtext: '#ffd9cf', ttext: '#d8fbf7', bld: '#1e2a33', sky: '#0b1016', horizon: '#1b3b47', style: 'dark' },
               light: { light: '#0f7f86', core: '#0f7f86', stamp: '#ef5a3a', sea: '#0f7f86', halo: '#ffffff', vtext: '#b8331a', ttext: '#0b5a5f', bld: '#d9e1e5', sky: '#cfe3ea', horizon: '#ffffff', style: 'positron' } };
 let NIGHT = PAL[MODE];
-const map = new maplibregl.Map({
+const map = window.__map = new maplibregl.Map({
   container: 'map', style: 'https://tiles.openfreemap.org/styles/' + NIGHT.style, center: [12, 38], zoom: innerWidth > 900 ? 2.6 : 1.9, pitch: 48, bearing: -12,
   attributionControl: { compact: true, customAttribution: '<a href="https://openfreemap.org">OpenFreeMap</a> © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · Natural Earth' },
   maxPitch: 70, dragRotate: true, renderWorldCopies: false
@@ -76,6 +76,8 @@ map.on('style.load', () => {
   map.addLayer({ id: 'visited-land', type: 'fill', source: 'countries', filter: ['==', ['get', 'v'], 1], paint: { 'fill-color': NIGHT.stamp, 'fill-opacity': ['interpolate', ['linear'], ['zoom'], 1, .28, 6, .06] } });
   map.addLayer({ id: 'visited-border', type: 'line', source: 'countries', filter: ['==', ['get', 'v'], 1], paint: { 'line-color': NIGHT.stamp, 'line-width': 1.2, 'line-opacity': .7 } });
   map.addLayer({ id: 'country-hit', type: 'fill', source: 'countries', paint: { 'fill-color': '#000', 'fill-opacity': 0 } });
+  map.addLayer({ id: 'country-hover', type: 'fill', source: 'countries', filter: ['==', ['get', 'iso'], ''], paint: { 'fill-color': NIGHT.sea, 'fill-opacity': .14 } });
+  map.addLayer({ id: 'country-hover-line', type: 'line', source: 'countries', filter: ['==', ['get', 'iso'], ''], paint: { 'line-color': NIGHT.sea, 'line-width': 1.4, 'line-opacity': .8 } });
   const show = k => ['step', ['zoom'], ['case', ['<=', ['get', 'mz'], 0], k, 0], 1.5, ['case', ['<=', ['get', 'mz'], 1.5], k, 0], 2.8, ['case', ['<=', ['get', 'mz'], 2.8], k, 0], 3.8, ['case', ['<=', ['get', 'mz'], 3.8], k, 0], 4.8, ['case', ['<=', ['get', 'mz'], 4.8], k, 0], 5.8, k];
   const rad = (a, b, c) => ['interpolate', ['linear'], ['zoom'], 1, ['*', a, ['get', 'r']], 6, ['*', b, ['get', 'r']], 10, ['*', c, ['get', 'r']]];
   map.addLayer({ id: 'city-glow', type: 'circle', source: 'cities', paint: { 'circle-color': NIGHT.light, 'circle-blur': 1, 'circle-radius': rad(1.6, 2.6, 3), 'circle-opacity': show(.45) } });
@@ -149,19 +151,19 @@ const drawCities = refreshVisited; // compatibilité
 let skipMapClick = false;
 map.on('click', 'city-dot', e => {
   const f = e.features.find(f => f.properties.mz <= map.getZoom() + .01); if (!f || mode === 'pick') return;
-  skipMapClick = true; openCity(CITIES[f.properties.i]);
+  skipMapClick = true; const c = CITIES[f.properties.i]; if (touchPeek('c:' + c.id, () => peekCity(c))) return; openCity(c);
 });
-map.on('click', 'visited-dot', e => { const f = e.features[0]; if (!f || mode === 'pick') return; skipMapClick = true; const c = CITIES.find(k => k.id === f.properties.id) || { ...S.cities[f.properties.id], id: f.properties.id }; openCity(c); });
+map.on('click', 'visited-dot', e => { const f = e.features[0]; if (!f || mode === 'pick') return; skipMapClick = true; const c = CITIES.find(k => k.id === f.properties.id) || { ...S.cities[f.properties.id], id: f.properties.id }; if (touchPeek('c:' + c.id, () => peekCity(c))) return; openCity(c); });
 map.on('click', 'country-hit', e => {
   if (skipMapClick || mode === 'pick' || !(map.getZoom() <= 4 || planCountry)) return;
   const f = e.features[0]; if (!f) return; skipMapClick = true;
   const props = COUNTRIES.features.find(k => k.properties.iso === f.properties.iso)?.properties || f.properties;
-  if (planCountry) { planCountry = false; countryPlan(props); } else openCountry(props, [e.lngLat.lat, e.lngLat.lng]);
+  if (planCountry) { planCountry = false; hidePeek(); countryPlan(props); } else { if (touchPeek('k:' + props.iso, () => peekCountry(props, e.lngLat))) return; openCountry(props, [e.lngLat.lat, e.lngLat.lng]); }
 });
-['city-dot', 'visited-dot'].forEach(l => { map.on('mouseenter', l, () => map.getCanvas().style.cursor = 'pointer'); map.on('mouseleave', l, () => map.getCanvas().style.cursor = ''); });
 map.on('click', e => {
   setTimeout(() => {
     if (skipMapClick) { skipMapClick = false; return; }
+    if (peekKey && TOUCH) { hidePeek(); return; }
     if (mode === 'pick' && pickCb) { const cb = pickCb; mode = null; pickCb = null; cb({ lat: e.lngLat.lat, lng: e.lngLat.lng }); return; }
     if (map.getZoom() >= 11) openPoint(e.lngLat.lat, e.lngLat.lng);
   }, 0);
@@ -173,12 +175,110 @@ const fitBox = (b, maxZoom = 6) => map.fitBounds([[b[0], b[1]], [b[2], b[3]]], {
 let poiMarkers = [], popup = null;
 function clearPois() { poiMarkers.forEach(m => m.remove()); poiMarkers = []; setData('refc', fc([])); if (popup) { popup.remove(); popup = null; } }
 function addPoi(p, html, onClick) { const el = document.createElement('div'); el.className = 'mkw'; el.innerHTML = html; el.addEventListener('click', ev => { ev.stopPropagation(); onClick(); }); const m = new maplibregl.Marker({ element: el }).setLngLat([p.lon, p.lat]).addTo(map); poiMarkers.push(m); }
+/* ---------- aperçu au survol (ordi) ou au premier toucher (téléphone) ---------- */
+const TOUCH = matchMedia('(hover: none)').matches;
+let peek = null, peekKey = '', peekT = null;
+const SUM = {};
+try { Object.assign(SUM, JSON.parse(localStorage.getItem('sum-v1')) || {}); } catch (e) {}
+async function wikiSummary(lg, title) {
+  const k = lg + ':' + title; if (k in SUM) return SUM[k];
+  let r = null;
+  try {
+    const j = await fetch(`https://${lg}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title.replace(/ /g, '_'))}`).then(x => x.ok ? x.json() : null);
+    if (j && j.type !== 'disambiguation') r = { x: (j.extract || '').split(/(?<=[.!?])\s/)[0].slice(0, 170), i: j.thumbnail?.source || '' };
+  } catch (e) { return null; }
+  SUM[k] = r; const ks = Object.keys(SUM); if (ks.length > 400) delete SUM[ks[0]];
+  try { localStorage.setItem('sum-v1', JSON.stringify(SUM)); } catch (e) {}
+  return r;
+}
+// sur ordi : bulle qui suit la souris ; au toucher : carte fixe au-dessus de la barre d'onglets
+const peekBox = () => TOUCH ? $('#peekc') : peek?.getElement();
+function hidePeek() { clearTimeout(peekT); if (peek) { peek.remove(); peek = null; } const pc = $('#peekc'); if (pc) pc.classList.remove('on'); peekKey = ''; hoverCountry(''); }
+function hoverCountry(iso) { if (!ready || !map.getLayer('country-hover')) return; const f = ['==', ['get', 'iso'], iso || '']; map.setFilter('country-hover', f); map.setFilter('country-hover-line', f); }
+// au toucher : le premier toucher montre l'aperçu, le second (ou le bouton) ouvre la fiche
+function touchPeek(key, show) { if (!TOUCH) { hidePeek(); return false; } if (peekKey === key) { hidePeek(); return false; } show(); return true; }
+const fmtPop = n => !n ? '' : n >= 1e6 ? (n / 1e6).toFixed(1).replace('.', LANG === 'en' ? '.' : ',') + ' M ' + BL('hab.', 'people') : Math.round(n / 1e3) + ' k ' + BL('hab.', 'people');
+function costLine(iso) {
+  const i = B.idx(iso), lvl = i < .5 ? 1 : i < .85 ? 2 : i < 1.15 ? 3 : 4;
+  return `<span class="pk-cost" title="${BL('Niveau de prix', 'Price level')}"><b>${'€'.repeat(lvl)}</b><s>${'€'.repeat(4 - lvl)}</s> ${BL('≈ ', '≈ ')}${B.money(B.perDay(iso))}${BL(' /jour/pers.', ' /day pp')}</span>`;
+}
+function showPeek(key, lngLat, html, wiki, opts = {}) {
+  clearTimeout(peekT);
+  peekKey = key;
+  if (TOUCH) {
+    let pc = $('#peekc'); if (!pc) { pc = document.createElement('div'); pc.id = 'peekc'; document.body.appendChild(pc); }
+    pc.innerHTML = `<div class="pk" data-notr>${html}</div><button class="pk-x0" aria-label="${BL('Fermer', 'Close')}">×</button>`;
+    pc.querySelector('.pk-x0').onclick = hidePeek;
+    pc.querySelector('.pk').onclick = ev => { if (!ev.target.closest('.pk-go')) pc.querySelector('.pk-go')?.click(); };
+    requestAnimationFrame(() => pc.classList.add('on'));
+  } else {
+    if (!peek) peek = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: [18, 18], maxWidth: '280px', className: 'peek', anchor: 'top-left' }).addTo(map);
+    peek.setLngLat(lngLat).setHTML(`<div class="pk" data-notr>${html}</div>`);
+  }
+  const fill = r => {
+    if (peekKey !== key) return; const el = peekBox(); if (!el) return;
+    const ph = el.querySelector('.pk-ph'), tx = el.querySelector('.pk-x');
+    const im = r?.i || imgOf(wiki.lg + ':' + wiki.t);
+    if (ph && im) { ph.style.backgroundImage = `linear-gradient(180deg,#0000 45%,#000a),url("${im.replace(/"/g, '%22')}")`; ph.classList.add('on'); }
+    if (tx && r?.x) tx.textContent = r.x;
+  };
+  fill(SUM[wiki.lg + ':' + wiki.t]);
+  if (!((wiki.lg + ':' + wiki.t) in SUM)) peekT = setTimeout(() => wikiSummary(wiki.lg, wiki.t).then(r => { if (!r && wiki.alt) return wikiSummary('en', wiki.alt).then(fill); fill(r); }), TOUCH ? 0 : 160);
+  const go = peekBox()?.querySelector('.pk-go'); if (go) go.onclick = ev => { ev.stopPropagation(); const f = opts.open; hidePeek(); f && f(); };
+}
+function peekCity(c) {
+  const v = S.cities[c.id], ctry = COUNTRIES?.features.find(k => k.properties.iso === c.iso)?.properties;
+  showPeek('c:' + c.id, [c.lon, c.lat], `<div class="pk-ph"><span class="pk-flag">${flag(c.iso)}</span></div>
+    <div class="pk-b"><h3>${esc(c.name)}${v ? '<i class="pk-v">✓</i>' : ''}</h3>
+    <p class="pk-m">${esc(ctry ? (LANG === 'en' ? ctry.en : ctry.n) : c.country || '')}${c.cap ? ' · ' + BL('capitale', 'capital') : ''}${c.pop ? ' · ' + fmtPop(c.pop) : ''}</p>
+    <p class="pk-x"></p>${c.iso ? costLine(c.iso) : ''}
+    ${v ? `<p class="pk-m">${BL('Visité le ', 'Visited on ')}${esc(fmtDate(v.date || ''))}</p>` : ''}
+    ${TOUCH ? `<button class="pk-go">${BL('Explorer', 'Explore')} ${esc(c.name)} →</button>` : `<p class="pk-h">${BL('Cliquez pour explorer', 'Click to explore')}</p>`}</div>`,
+    { lg: WL, t: c.name, alt: c.en }, { open: () => openCity(c) });
+}
+function peekCountry(p, lngLat) {
+  const list = CITIES.filter(c => c.iso === p.iso), cap = list.find(c => c.cap), v = list.filter(c => S.cities[c.id]).length;
+  const name = LANG === 'en' ? p.en : p.n;
+  const CONT = { Europe: ['Europe', 'Europe'], Asia: ['Asie', 'Asia'], Africa: ['Afrique', 'Africa'], 'North America': ['Amérique du Nord', 'North America'], 'South America': ['Amérique du Sud', 'South America'], Oceania: ['Océanie', 'Oceania'], Antarctica: ['Antarctique', 'Antarctica'], 'Seven seas (open ocean)': ['Océan', 'Ocean'] }[p.cont];
+  hoverCountry(p.iso);
+  showPeek('k:' + p.iso, lngLat, `<div class="pk-ph"><span class="pk-flag big">${flag(p.iso)}</span></div>
+    <div class="pk-b"><h3>${esc(name)}${v ? `<i class="pk-v">${v} ✓</i>` : ''}</h3>
+    <p class="pk-m">${CONT ? BL(CONT[0], CONT[1]) : ''}${cap ? ' · ' + BL('capitale ', 'capital ') + esc(cap.name) : ''}${list.length ? ' · ' + list.length + BL(' villes', ' cities') : ''}</p>
+    <p class="pk-x"></p>${costLine(p.iso)}
+    ${TOUCH ? `<button class="pk-go">${BL('Voir le pays', 'See the country')} →</button>` : `<p class="pk-h">${BL('Cliquez pour voir les villes et un plan de voyage', 'Click for cities and a trip plan')}</p>`}</div>`,
+    { lg: WL, t: name, alt: p.en }, { open: () => openCountry(p, [lngLat.lat, lngLat.lng]) });
+}
+if (!TOUCH) {
+  let raf = 0, last = null;
+  map.on('mousemove', ev => {
+    last = ev; if (raf) return; raf = requestAnimationFrame(() => {
+      raf = 0; const e = last; if (!ready || mode === 'pick' || replaying) return;
+      const z = map.getZoom();
+      const fs = map.queryRenderedFeatures(e.point, { layers: ['visited-dot', 'city-dot'] });
+      const vf = fs.find(f => f.layer.id === 'visited-dot'), cf = fs.find(f => f.layer.id === 'city-dot' && f.properties.mz <= z + .01);
+      if (vf || cf) {
+        const c = vf ? CITIES.find(k => k.id === vf.properties.id) || { ...S.cities[vf.properties.id], id: vf.properties.id } : CITIES[cf.properties.i];
+        map.getCanvas().style.cursor = 'pointer';
+        if (peekKey !== 'c:' + c.id) { hoverCountry(''); peekCity(c); }
+        return;
+      }
+      if (z <= 4) {
+        const k = map.queryRenderedFeatures(e.point, { layers: ['country-hit'] })[0];
+        if (k) { const p = COUNTRIES.features.find(q => q.properties.iso === k.properties.iso)?.properties || k.properties; map.getCanvas().style.cursor = 'pointer'; if (peekKey !== 'k:' + p.iso) peekCountry(p, e.lngLat); else peek?.setLngLat(e.lngLat); return; }
+      }
+      map.getCanvas().style.cursor = ''; if (peekKey) hidePeek();
+    });
+  });
+  map.getCanvas().addEventListener('mouseleave', () => hidePeek());
+  map.on('movestart', e => { if (e.originalEvent && peekKey.startsWith('c:')) hidePeek(); });
+}
 function showPopup(lat, lon, html) { if (popup) popup.remove(); popup = new maplibregl.Popup({ offset: 18, maxWidth: '260px', className: 'pop', closeButton: true }).setLngLat([lon, lat]).setHTML(html).addTo(map); }
 
 /* ---------- feuille ---------- */
 const sheet = $('#sheet');
 let sheetCtx = null;
 function openSheet(title, sub, html, size = 'half') {
+  hidePeek();
   $('#st').textContent = title; $('#ss').textContent = sub || '';
   $('#sb').innerHTML = html; $('#sb').scrollTop = 0;
   sheet.className = 'sheet on ' + size;

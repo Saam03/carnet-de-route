@@ -58,6 +58,8 @@
     r.pp = Math.round(r.total / pax);
     return r;
   }
+  // coût d'une journée sur place pour une personne (nuit en chambre double partagée, repas, transports, visites)
+  const perDay = (iso, style = 2) => { const st = STYLE[style]; return Math.round((st.bed / (style == 1 ? 1 : 2) + st.food + st.local + st.fun) * idx(iso)); };
   const money = v => EN() ? '€' + Math.round(v).toLocaleString('en-GB') : Math.round(v).toLocaleString('fr-FR').replace(/ | /g, ' ') + ' €';
-  window.BUDGET = { estimate, money, findHome, STYLE, L, idx };
+  window.BUDGET = { estimate, perDay, money, findHome, STYLE, L, idx };
 })();
