@@ -5,7 +5,7 @@
   window.LANG = lang;
   document.documentElement.lang = lang;
   const D = {
-    'Carnet de route': 'Travel Log', "Touchez une ville pour l'explorer": 'Tap a city to explore it', 'Rejouer mon parcours': 'Replay my journey', 'Touchez la carte pour arrêter': 'Tap the map to stop', 'Ville, pays, lieu…': 'City, country, place…', 'Rechercher': 'Search', 'Ma position': 'My location', 'Carte du monde': 'World map', 'Agrandir ou réduire': 'Expand or collapse', 'Fermer': 'Close',
+    'Carnet de route': 'Travel Log', 'Vue de rue': 'Street view', "Touchez une ville pour l'explorer": 'Tap a city to explore it', 'Rejouer mon parcours': 'Replay my journey', 'Touchez la carte pour arrêter': 'Tap the map to stop', 'Ville, pays, lieu…': 'City, country, place…', 'Rechercher': 'Search', 'Ma position': 'My location', 'Carte du monde': 'World map', 'Agrandir ou réduire': 'Expand or collapse', 'Fermer': 'Close',
     'Carte': 'Map', 'Voyages': 'Trips', 'Visités': 'Visited', 'Visité': 'Visited', "J'y suis allé": "I've been", 'Au voyage': 'To trip', 'Programme': 'Itinerary', 'À voir': 'See', 'Manger': 'Eat', 'Dormir': 'Sleep', 'Y aller': 'Get there',
     'Depuis': 'From', 'le centre': 'the centre', 'ma position': 'my location', 'un point…': 'a point…', 'Rayon': 'Radius', 'Cuisine': 'Cuisine', 'Type': 'Type', 'Tri': 'Sort', 'Tout': 'All', 'Végétarien': 'Vegetarian', 'Plus proches': 'Nearest', 'Moins chers': 'Cheapest', 'Plus chics': 'Fanciest', 'Mieux classés': 'Best rated', 'A → Z': 'A → Z',
     '€ Petit budget': '€ Budget', '€€ Moyen': '€€ Mid-range', '€€€ Chic': '€€€ Upscale', '€ Économique': '€ Budget', '€€ Confort': '€€ Comfort', '€€€ Luxe': '€€€ Luxury',

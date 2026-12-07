@@ -175,6 +175,21 @@ const fitBox = (b, maxZoom = 6) => map.fitBounds([[b[0], b[1]], [b[2], b[3]]], {
 let poiMarkers = [], popup = null;
 function clearPois() { poiMarkers.forEach(m => m.remove()); poiMarkers = []; setData('refc', fc([])); if (popup) { popup.remove(); popup = null; } }
 function addPoi(p, html, onClick) { const el = document.createElement('div'); el.className = 'mkw'; el.innerHTML = html; el.addEventListener('click', ev => { ev.stopPropagation(); onClick(); }); const m = new maplibregl.Marker({ element: el }).setLngLat([p.lon, p.lat]).addTo(map); poiMarkers.push(m); }
+/* ---------- vue de rue (Google Street View intégré, sans clé) ---------- */
+const svUrl = (lat, lon, h = 0) => `https://maps.google.com/maps?layer=c&cbll=${(+lat).toFixed(6)},${(+lon).toFixed(6)}&cbp=12,${h},0,0,0&output=svembed&hl=${WL}`;
+const svLink = (lat, lon) => `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${(+lat).toFixed(6)},${(+lon).toFixed(6)}`;
+const svAttr = (lat, lon, name) => `data-sv="${(+lat).toFixed(6)},${(+lon).toFixed(6)}" data-svn="${esc(name || '')}"`;
+const EYE = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+function streetView(lat, lon, name) {
+  let m = $('#svm'); if (!m) { m = document.createElement('div'); m.id = 'svm'; document.body.appendChild(m); }
+  m.innerHTML = `<div class="svh" data-notr><b>${EYE} ${esc(name || BL('Vue de rue', 'Street view'))}</b><button class="svx" aria-label="${BL('Fermer', 'Close')}">×</button></div>
+    <iframe src="${esc(svUrl(lat, lon))}" allowfullscreen referrerpolicy="no-referrer-when-downgrade" title="Street View"></iframe>
+    <div class="svf" data-notr><span>${BL('Glissez pour regarder autour, touchez les flèches pour avancer. Écran gris : pas de vue de rue à cet endroit.', 'Drag to look around, tap the arrows to move. Grey screen: no street view here.')}</span><a href="${esc(svLink(lat, lon))}" target="_blank" rel="noopener">${BL('Ouvrir dans Google Maps', 'Open in Google Maps')}</a></div>`;
+  m.classList.add('on');
+  m.querySelector('.svx').onclick = () => { m.classList.remove('on'); setTimeout(() => { if (!m.classList.contains('on')) m.innerHTML = ''; }, 250); };
+}
+document.addEventListener('click', ev => { const b = ev.target.closest('[data-sv]'); if (!b) return; ev.preventDefault(); ev.stopPropagation(); const [la, lo] = b.dataset.sv.split(',').map(Number); streetView(la, lo, b.dataset.svn); }, true);
+
 /* ---------- aperçu au survol (ordi) ou au premier toucher (téléphone) ---------- */
 const TOUCH = matchMedia('(hover: none)').matches;
 let peek = null, peekKey = '', peekT = null;
@@ -224,29 +239,34 @@ function showPeek(key, lngLat, html, wiki, opts = {}) {
   };
   fill(SUM[wiki.lg + ':' + wiki.t]);
   if (!((wiki.lg + ':' + wiki.t) in SUM)) peekT = setTimeout(() => wikiSummary(wiki.lg, wiki.t).then(r => { if (!r && wiki.alt) return wikiSummary('en', wiki.alt).then(fill); fill(r); }), TOUCH ? 0 : 160);
+  if (opts.sv) { const [la, lo] = opts.sv; setTimeout(() => {
+    if (peekKey !== key) return; const ph = peekBox()?.querySelector('.pk-ph'); if (!ph || ph.querySelector('iframe')) return;
+    ph.insertAdjacentHTML('afterbegin', `<iframe class="pk-sv" src="${esc(svUrl(la, lo))}" title="Street View" tabindex="-1"></iframe>`);
+    const f = ph.querySelector('iframe'); f.onload = () => setTimeout(() => ph.classList.add('svon'), 700);
+  }, TOUCH ? 0 : 450); }
   const go = peekBox()?.querySelector('.pk-go'); if (go) go.onclick = ev => { ev.stopPropagation(); const f = opts.open; hidePeek(); f && f(); };
 }
 function peekCity(c) {
   const v = S.cities[c.id], ctry = COUNTRIES?.features.find(k => k.properties.iso === c.iso)?.properties;
-  showPeek('c:' + c.id, [c.lon, c.lat], `<div class="pk-ph"><span class="pk-flag">${flag(c.iso)}</span></div>
+  showPeek('c:' + c.id, [c.lon, c.lat], `<div class="pk-ph"><span class="pk-flag">${flag(c.iso)}</span>${TOUCH ? `<button class="pk-full" ${svAttr(c.lat, c.lon, c.name)}>${EYE} ${BL('Vue de rue', 'Street view')}</button>` : `<span class="pk-svl">${EYE} ${BL('Vue de rue', 'Street view')}</span>`}</div>
     <div class="pk-b"><h3>${esc(c.name)}${v ? '<i class="pk-v">✓</i>' : ''}</h3>
     <p class="pk-m">${esc(ctry ? (LANG === 'en' ? ctry.en : ctry.n) : c.country || '')}${c.cap ? ' · ' + BL('capitale', 'capital') : ''}${c.pop ? ' · ' + fmtPop(c.pop) : ''}</p>
     <p class="pk-x"></p>${c.iso ? costLine(c.iso) : ''}
     ${v ? `<p class="pk-m">${BL('Visité le ', 'Visited on ')}${esc(fmtDate(v.date || ''))}</p>` : ''}
     ${TOUCH ? `<button class="pk-go">${BL('Explorer', 'Explore')} ${esc(c.name)} →</button>` : `<p class="pk-h">${BL('Cliquez pour explorer', 'Click to explore')}</p>`}</div>`,
-    { lg: WL, t: c.name, alt: c.en }, { open: () => openCity(c) });
+    { lg: WL, t: c.name, alt: c.en }, { open: () => openCity(c), sv: [c.lat, c.lon] });
 }
 function peekCountry(p, lngLat) {
   const list = CITIES.filter(c => c.iso === p.iso), cap = list.find(c => c.cap), v = list.filter(c => S.cities[c.id]).length;
   const name = LANG === 'en' ? p.en : p.n;
   const CONT = { Europe: ['Europe', 'Europe'], Asia: ['Asie', 'Asia'], Africa: ['Afrique', 'Africa'], 'North America': ['Amérique du Nord', 'North America'], 'South America': ['Amérique du Sud', 'South America'], Oceania: ['Océanie', 'Oceania'], Antarctica: ['Antarctique', 'Antarctica'], 'Seven seas (open ocean)': ['Océan', 'Ocean'] }[p.cont];
   hoverCountry(p.iso);
-  showPeek('k:' + p.iso, lngLat, `<div class="pk-ph"><span class="pk-flag big">${flag(p.iso)}</span></div>
+  showPeek('k:' + p.iso, lngLat, `<div class="pk-ph"><span class="pk-flag big">${flag(p.iso)}</span>${cap ? (TOUCH ? `<button class="pk-full" ${svAttr(cap.lat, cap.lon, cap.name)}>${EYE} ${esc(cap.name)}</button>` : `<span class="pk-svl">${EYE} ${esc(cap.name)}</span>`) : ''}</div>
     <div class="pk-b"><h3>${esc(name)}${v ? `<i class="pk-v">${v} ✓</i>` : ''}</h3>
     <p class="pk-m">${CONT ? BL(CONT[0], CONT[1]) : ''}${cap ? ' · ' + BL('capitale ', 'capital ') + esc(cap.name) : ''}${list.length ? ' · ' + list.length + BL(' villes', ' cities') : ''}</p>
     <p class="pk-x"></p>${costLine(p.iso)}
     ${TOUCH ? `<button class="pk-go">${BL('Voir le pays', 'See the country')} →</button>` : `<p class="pk-h">${BL('Cliquez pour voir les villes et un plan de voyage', 'Click for cities and a trip plan')}</p>`}</div>`,
-    { lg: WL, t: name, alt: p.en }, { open: () => openCountry(p, [lngLat.lat, lngLat.lng]) });
+    { lg: WL, t: name, alt: p.en }, { open: () => openCountry(p, [lngLat.lat, lngLat.lng]), sv: cap ? [cap.lat, cap.lon] : null });
 }
 if (!TOUCH) {
   let raf = 0, last = null;
@@ -490,7 +510,7 @@ const inR = (x, l) => (l.items || []).filter(r => km(x.ref.lat, x.ref.lon, r.lat
 function renderCity() {
   const x = sheetCtx, c = x.c, v = S.cities[c.id], hk = WL + ':' + c.name;
   openSheet(flag(c.iso) + c.name, c.country || '', `
-    ${c.point ? '' : `<div class="hero${imgOf(hk) ? ' photo' : ''}" id="hero" style="${imgOf(hk) ? `background-image:url(&quot;${esc(imgOf(hk))}&quot;)` : ''}">${v ? `<span class="stampmark">Visité · ${fmtDate(v.date)}</span>` : ''}</div>`}
+    ${c.point ? '' : `<div class="hero${imgOf(hk) ? ' photo' : ''}" id="hero" style="${imgOf(hk) ? `background-image:url(&quot;${esc(imgOf(hk))}&quot;)` : ''}">${v ? `<span class="stampmark">Visité · ${fmtDate(v.date)}</span>` : ''}<button class="svbtn" ${svAttr(c.lat, c.lon, c.name)}>${EYE}<span>Vue de rue</span></button></div>`}
     <div class="acts">
       ${c.point ? '' : `<button class="act ${v ? 'on' : ''}" id="visit">${ICO.check}<span>${v ? 'Visité' : 'J\'y suis allé'}</span></button>`}
       <button class="act" id="addtrip">${ICO.plus}<span>Au voyage</span></button>
@@ -552,6 +572,7 @@ function focusPoi(p, kind) {
   if (p.wiki) { const i = p.wiki.indexOf(':'); links.push(`<a href="https://${encodeURIComponent(p.wiki.slice(0, i))}.wikipedia.org/wiki/${encodeURIComponent(p.wiki.slice(i + 1))}" target="_blank" rel="noopener">Wikipédia</a>`); }
   if (p.web && /^https?:\/\//.test(p.web)) links.push(`<a href="${esc(p.web)}" target="_blank" rel="noopener">Site web</a>`);
   if (kind === 'hot') links.push(`<a href="${esc(bookingUrl(p, sheetCtx?.c?.name))}" target="_blank" rel="noopener">Prix sur Booking</a>`);
+  links.push(`<a href="${esc(svLink(p.lat, p.lon))}" ${svAttr(p.lat, p.lon, p.name)}>Vue de rue</a>`);
   links.push(`<a href="https://maps.apple.com/?daddr=${p.lat},${p.lon}" target="_blank" rel="noopener">Y aller</a>`);
   const sub = kind === 'mon' ? p.type : LISTS[kind] ? LISTS[kind].sub(p) : p.type;
   showPopup(p.lat, p.lon, 
