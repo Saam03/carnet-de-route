@@ -344,3 +344,11 @@ h4{color:var(--soft);text-transform:none}
 .svx{width:36px;height:36px;border-radius:50%;border:0;background:#fff2;color:#fff;font-size:22px;line-height:1}
 .svf{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:10px 14px calc(10px + env(safe-area-inset-bottom,0px));color:#bbb;font-size:12.5px}
 .svf a{flex:none;color:#fff;background:#fff2;border-radius:12px;padding:8px 12px;font-weight:600;text-decoration:none}
+/* v16 heure locale */
+.pk .pk-t{margin-top:6px;font-size:13px;display:flex;flex-direction:column;gap:1px}
+.tm b{font-variant-numeric:tabular-nums;font-size:1.08em}
+.tm2{font-size:12px;color:var(--mut)}
+.herotm{position:absolute;z-index:2;left:12px;top:12px;background:#000a;color:#fff;border-radius:20px;padding:5px 11px;font-size:13px;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+.ctm{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin:2px 0 10px;font-size:15px}
+.ctm .tm2,.ctm small{font-size:12.5px;color:var(--mut)}
+.ctm .tm2{order:3;flex-basis:100%}

@@ -33,10 +33,10 @@ const map = window.__map = new maplibregl.Map({
   attributionControl: { compact: true, customAttribution: '<a href="https://openfreemap.org">OpenFreeMap</a> © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · Natural Earth' },
   maxPitch: 70, dragRotate: true, renderWorldCopies: false
 });
-let CITIES = [], COUNTRIES = null, ISO = {}, ready = false, mode = null, pickCb = null;
+let TZN = [], CITIES = [], COUNTRIES = null, ISO = {}, ready = false, mode = null, pickCb = null;
 const fly = (lat, lon, zoom, dur = 1.6, o = {}) => map.flyTo({ center: [lon, lat], zoom, duration: dur * 1000, essential: true, curve: 1.5, pitch: zoom > 9 ? 58 : 45, bearing: map.getBearing() + (o.turn ?? 0), padding: sheetPad(), ...o });
 const sheetPad = () => ({ top: 70, left: 0, right: 0, bottom: sheet.classList.contains('on') ? Math.round(sheet.getBoundingClientRect().height * .9) : 0 });
-const cityObj = r => ({ id: r[0] + '|' + r[2], name: LANG === 'en' ? r[0] : FR[r[0]] || r[0], en: r[0], iso: r[2], country: ISO[r[2]] || r[1], lat: r[3], lon: r[4], pop: r[5], cap: r[6] });
+const cityObj = r => ({ id: r[0] + '|' + r[2], name: LANG === 'en' ? r[0] : FR[r[0]] || r[0], en: r[0], iso: r[2], country: ISO[r[2]] || r[1], lat: r[3], lon: r[4], pop: r[5], cap: r[6], tz: r[7] >= 0 ? TZN[r[7]] : null });
 const minZoom = c => c.pop >= 2e6 ? 0 : c.pop >= 8e5 || c.cap ? 1.5 : c.pop >= 3e5 ? 2.8 : c.pop >= 1e5 ? 3.8 : c.pop >= 4e4 ? 4.8 : 5.8;
 function visitedIsos() {
   const s = new Set();
@@ -140,9 +140,10 @@ var visitedOrdered = () => Object.entries(S.cities).map(([id, c]) => ({ id, ...c
 function updateBrand() { const b = $('#brand'); if (!b) return; const n = Object.keys(S.cities).length, p = visitedIsos().size; b.innerHTML = `<b>Carnet de route</b><span>${p} pays · ${n} ville${n > 1 ? 's' : ''} visitée${n > 1 ? 's' : ''}</span>`; }
 
 async function loadData() {
-  const [c, k] = await Promise.all([fetch('data/countries.json').then(r => { if (!r.ok) throw 0; return r.json(); }), fetch('data/cities.json').then(r => { if (!r.ok) throw 0; return r.json(); })]);
+  const [c, k, tz] = await Promise.all([fetch('data/countries.json').then(r => { if (!r.ok) throw 0; return r.json(); }), fetch('data/cities.json?v=16').then(r => { if (!r.ok) throw 0; return r.json(); }), fetch('data/tz.json?v=16').then(r => r.ok ? r.json() : []).catch(() => [])]);
   COUNTRIES = c;
   c.features.forEach(f => { ISO[f.properties.iso] = LANG === 'en' ? f.properties.en : f.properties.n; if (LANG === 'en') f.properties.n = f.properties.en; });
+  TZN = tz || [];
   CITIES = k.map(cityObj);
   refreshAll();
 }
@@ -175,6 +176,29 @@ const fitBox = (b, maxZoom = 6) => map.fitBounds([[b[0], b[1]], [b[2], b[3]]], {
 let poiMarkers = [], popup = null;
 function clearPois() { poiMarkers.forEach(m => m.remove()); poiMarkers = []; setData('refc', fc([])); if (popup) { popup.remove(); popup = null; } }
 function addPoi(p, html, onClick) { const el = document.createElement('div'); el.className = 'mkw'; el.innerHTML = html; el.addEventListener('click', ev => { ev.stopPropagation(); onClick(); }); const m = new maplibregl.Marker({ element: el }).setLngLat([p.lon, p.lat]).addTo(map); poiMarkers.push(m); }
+/* ---------- heure locale ---------- */
+const TZF = {};
+function tzOffset(tz, d = new Date()) { // minutes d'avance sur UTC
+  try { const f = TZF['o' + tz] ||= new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'longOffset' }); const n = f.formatToParts(d).find(p => p.type === 'timeZoneName')?.value || ''; const m = n.match(/([+-])(\d\d):?(\d\d)?/); return m ? (m[1] === '-' ? -1 : 1) * (+m[2] * 60 + +(m[3] || 0)) : 0; } catch (e) { return null; }
+}
+function clock(tz, d = new Date()) { try { return (TZF['c' + tz] ||= new Intl.DateTimeFormat(LANG === 'en' ? 'en-GB' : 'fr-FR', { timeZone: tz, hour: '2-digit', minute: '2-digit' })).format(d); } catch (e) { return ''; } }
+function diffTxt(tz) {
+  const o = tzOffset(tz); if (o == null) return '';
+  const dm = o + new Date().getTimezoneOffset(); if (!dm) return BL('même heure que toi', 'same time as you');
+  const h = Math.trunc(dm / 60), m = Math.abs(dm % 60), sg = dm > 0 ? '+' : '−';
+  const now = new Date(), there = new Date(now.getTime() + dm * 6e4), day = there.getDate() !== now.getDate() ? (there > now ? BL(', demain', ', tomorrow') : BL(', hier', ', yesterday')) : '';
+  return `${sg}${Math.abs(h)}${m ? ' h ' + String(m).padStart(2, '0') : ' h'}${day}`;
+}
+// texte d'heure pour une ville, ou pour un pays (plage si plusieurs fuseaux)
+function timeHtml(tzs, capTz) {
+  tzs = [...new Set(tzs.filter(Boolean))]; if (!tzs.length) return '';
+  const offs = [...new Set(tzs.map(t => tzOffset(t)).filter(v => v != null))];
+  if (offs.length <= 1 || !capTz) { const t = capTz || tzs[0]; return `<span class="tm" data-tz="${esc(t)}">🕐 <b>${clock(t)}</b> · ${diffTxt(t)}</span>`; }
+  const hi = tzs.find(t => tzOffset(t) === Math.max(...offs));
+  return `<span class="tm" data-tz="${esc(capTz)}">🕐 <b>${clock(capTz)}</b> · ${diffTxt(capTz)}</span><span class="tm2" data-tzr="${esc(tzs.find(t => tzOffset(t) === Math.min(...offs)))}|${esc(hi)}">${BL('de', 'from')} ${clock(tzs.find(t => tzOffset(t) === Math.min(...offs)))} ${BL('à', 'to')} ${clock(hi)} · ${offs.length} ${BL('fuseaux', 'time zones')}</span>`;
+}
+setInterval(() => document.querySelectorAll('[data-tz] b').forEach(b => { b.textContent = clock(b.parentNode.dataset.tz); }), 15000);
+
 /* ---------- vue de rue (Google Street View intégré, sans clé) ---------- */
 const svUrl = (lat, lon, h = 0) => `https://maps.google.com/maps?layer=c&cbll=${(+lat).toFixed(6)},${(+lon).toFixed(6)}&cbp=12,${h},0,0,0&output=svembed&hl=${WL}`;
 const svLink = (lat, lon) => `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${(+lat).toFixed(6)},${(+lon).toFixed(6)}`;
@@ -251,6 +275,7 @@ function peekCity(c) {
   showPeek('c:' + c.id, [c.lon, c.lat], `<div class="pk-ph"><span class="pk-flag">${flag(c.iso)}</span>${TOUCH ? `<button class="pk-full" ${svAttr(c.lat, c.lon, c.name)}>${EYE} ${BL('Vue de rue', 'Street view')}</button>` : `<span class="pk-svl">${EYE} ${BL('Vue de rue', 'Street view')}</span>`}</div>
     <div class="pk-b"><h3>${esc(c.name)}${v ? '<i class="pk-v">✓</i>' : ''}</h3>
     <p class="pk-m">${esc(ctry ? (LANG === 'en' ? ctry.en : ctry.n) : c.country || '')}${c.cap ? ' · ' + BL('capitale', 'capital') : ''}${c.pop ? ' · ' + fmtPop(c.pop) : ''}</p>
+    ${c.tz ? `<p class="pk-t">${timeHtml([c.tz])}</p>` : ''}
     <p class="pk-x"></p>${c.iso ? costLine(c.iso) : ''}
     ${v ? `<p class="pk-m">${BL('Visité le ', 'Visited on ')}${esc(fmtDate(v.date || ''))}</p>` : ''}
     ${TOUCH ? `<button class="pk-go">${BL('Explorer', 'Explore')} ${esc(c.name)} →</button>` : `<p class="pk-h">${BL('Cliquez pour explorer', 'Click to explore')}</p>`}</div>`,
@@ -264,6 +289,7 @@ function peekCountry(p, lngLat) {
   showPeek('k:' + p.iso, lngLat, `<div class="pk-ph"><span class="pk-flag big">${flag(p.iso)}</span>${cap ? (TOUCH ? `<button class="pk-full" ${svAttr(cap.lat, cap.lon, cap.name)}>${EYE} ${esc(cap.name)}</button>` : `<span class="pk-svl">${EYE} ${esc(cap.name)}</span>`) : ''}</div>
     <div class="pk-b"><h3>${esc(name)}${v ? `<i class="pk-v">${v} ✓</i>` : ''}</h3>
     <p class="pk-m">${CONT ? BL(CONT[0], CONT[1]) : ''}${cap ? ' · ' + BL('capitale ', 'capital ') + esc(cap.name) : ''}${list.length ? ' · ' + list.length + BL(' villes', ' cities') : ''}</p>
+    <p class="pk-t">${timeHtml(list.map(c => c.tz), cap?.tz || list[0]?.tz)}</p>
     <p class="pk-x"></p>${costLine(p.iso)}
     ${TOUCH ? `<button class="pk-go">${BL('Voir le pays', 'See the country')} →</button>` : `<p class="pk-h">${BL('Cliquez pour voir les villes et un plan de voyage', 'Click for cities and a trip plan')}</p>`}</div>`,
     { lg: WL, t: name, alt: p.en }, { open: () => openCountry(p, [lngLat.lat, lngLat.lng]), sv: cap ? [cap.lat, cap.lon] : null });
@@ -459,6 +485,7 @@ function openCountry(p, ll) {
   openSheet(p.n, `${list.length} ville${list.length > 1 ? 's' : ''} principales · ${v} visitée${v > 1 ? 's' : ''}`,
     list.length ? `<ul class="list">${list.map((c, i) => `<li class="item" data-c="${i}"><div class="ic${c.cap ? ' star' : ''}">${c.cap ? 'Cap' : esc(c.name[0])}</div><div><h3>${esc(c.name)}</h3><p>${c.pop ? (c.pop / 1e6 >= 1 ? (c.pop / 1e6).toFixed(1).replace('.', ',') + ' M hab.' : Math.round(c.pop / 1e3) + ' k hab.') : ''}</p></div><div class="meta">${S.cities[c.id] ? '<span class="tick on">✓</span>' : ''}</div></li>`).join('')}</ul>` : '<p class="empty">Aucune grande ville dans la base. Utilisez la recherche.</p>');
   $('#sb').insertAdjacentHTML('afterbegin', `<button class="btn pri" id="cplan" style="width:100%;justify-content:center;margin-bottom:6px">Proposer un voyage dans ce pays</button>`);
+  { const all = CITIES.filter(c => c.iso === p.iso), cap = all.find(c => c.cap); $('#sb').insertAdjacentHTML('afterbegin', `<p class="ctm" data-notr>${timeHtml(all.map(c => c.tz), cap?.tz || all[0]?.tz)}${cap ? `<small>${BL('heure de ', 'time in ')}${esc(cap.name)}</small>` : ''}</p>`); }
   $('#cplan').onclick = () => countryPlan(p);
   $('#sb').querySelectorAll('[data-c]').forEach(li => li.onclick = () => openCity(list[+li.dataset.c]));
   { const f = COUNTRIES.features.find(k => k.properties.iso === p.iso); if (f) fitBox(bboxOf(f), 5.5); else if (ll) fly(ll[0], ll[1], 4); }
@@ -510,7 +537,7 @@ const inR = (x, l) => (l.items || []).filter(r => km(x.ref.lat, x.ref.lon, r.lat
 function renderCity() {
   const x = sheetCtx, c = x.c, v = S.cities[c.id], hk = WL + ':' + c.name;
   openSheet(flag(c.iso) + c.name, c.country || '', `
-    ${c.point ? '' : `<div class="hero${imgOf(hk) ? ' photo' : ''}" id="hero" style="${imgOf(hk) ? `background-image:url(&quot;${esc(imgOf(hk))}&quot;)` : ''}">${v ? `<span class="stampmark">Visité · ${fmtDate(v.date)}</span>` : ''}<button class="svbtn" ${svAttr(c.lat, c.lon, c.name)}>${EYE}<span>Vue de rue</span></button></div>`}
+    ${c.point ? '' : `<div class="hero${imgOf(hk) ? ' photo' : ''}" id="hero" style="${imgOf(hk) ? `background-image:url(&quot;${esc(imgOf(hk))}&quot;)` : ''}">${v ? `<span class="stampmark">Visité · ${fmtDate(v.date)}</span>` : ''}${c.tz ? `<span class="herotm" data-notr>${timeHtml([c.tz])}</span>` : ''}<button class="svbtn" ${svAttr(c.lat, c.lon, c.name)}>${EYE}<span>Vue de rue</span></button></div>`}
     <div class="acts">
       ${c.point ? '' : `<button class="act ${v ? 'on' : ''}" id="visit">${ICO.check}<span>${v ? 'Visité' : 'J\'y suis allé'}</span></button>`}
       <button class="act" id="addtrip">${ICO.plus}<span>Au voyage</span></button>
